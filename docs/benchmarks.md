@@ -26,7 +26,7 @@ is a coarse process-level estimate rather than an allocation profiler.
 
 | Benchmark module | Operation and inputs |
 | --- | --- |
-| `test_aes_cypher_benchmark.py` | AES-GCM encrypt/decrypt, 1 KiB–10 MiB; throughput and RSS checks |
+| `test_aes_cypher_benchmark.py` | AES-GCM encryption/decryption, 1 KiB–10 MiB; throughput and RSS checks |
 | `test_key_derivator_benchmark.py` | Argon2id memory, time, and parallelism settings; repeated derivation |
 | `test_stream_crypto_benchmark.py` | Stream round trips for empty, 64 KiB, and 1 MiB payloads |
 | `test_file_cipher_benchmark.py` | File encryption for empty, 64 KiB, and 1 MiB files |

@@ -47,8 +47,11 @@ def test_encryption_throughput(cipher, data_size_mb):
 
     throughput_mbps = data_size_mb / elapsed
 
-    assert elapsed > 0, "Chiffrement trop rapide pour mesurer"
-    print(f"\nDébit chiffrement ({data_size_mb} MB): {throughput_mbps:.2f} MB/s")
+    assert elapsed > 0, "Encryption completed too quickly to measure"
+    print(
+        f"\nEncryption throughput ({data_size_mb} MB): "
+        f"{throughput_mbps:.2f} MB/s"
+    )
     assert throughput_mbps > 0
 
 
@@ -64,8 +67,11 @@ def test_decryption_throughput(cipher, data_size_mb):
 
     throughput_mbps = data_size_mb / elapsed
 
-    assert elapsed > 0, "Déchiffrement trop rapide pour mesurer"
-    print(f"\nDébit déchiffrement ({data_size_mb} MB): {throughput_mbps:.2f} MB/s")
+    assert elapsed > 0, "Decryption completed too quickly to measure"
+    print(
+        f"\nDecryption throughput ({data_size_mb} MB): "
+        f"{throughput_mbps:.2f} MB/s"
+    )
     assert throughput_mbps > 0
 
 
@@ -83,13 +89,13 @@ def test_encryption_memory_consumption():
     mem_after = process.memory_info().rss / (1024 * 1024)
     mem_delta = mem_after - mem_before
 
-    print(f"\nMémoire avant: {mem_before:.2f} MB")
-    print(f"Mémoire après: {mem_after:.2f} MB")
+    print(f"\nMemory before: {mem_before:.2f} MB")
+    print(f"Memory after: {mem_after:.2f} MB")
     print(f"Delta: {mem_delta:.2f} MB")
 
     assert mem_delta < data_size_mb * 3, (
-        f"Consommation mémoire excessive: {mem_delta:.2f} MB "
-        f"pour {data_size_mb} MB de données"
+        f"Excessive memory use: {mem_delta:.2f} MB for "
+        f"{data_size_mb} MB of data"
     )
 
 
@@ -108,11 +114,11 @@ def test_decryption_memory_consumption():
     mem_after = process.memory_info().rss / (1024 * 1024)
     mem_delta = mem_after - mem_before
 
-    print(f"\nMémoire avant: {mem_before:.2f} MB")
-    print(f"Mémoire après: {mem_after:.2f} MB")
+    print(f"\nMemory before: {mem_before:.2f} MB")
+    print(f"Memory after: {mem_after:.2f} MB")
     print(f"Delta: {mem_delta:.2f} MB")
 
     assert mem_delta < data_size_mb * 3, (
-        f"Consommation mémoire excessive: {mem_delta:.2f} MB "
-        f"pour {data_size_mb} MB de données"
+        f"Excessive memory use: {mem_delta:.2f} MB for "
+        f"{data_size_mb} MB of data"
     )

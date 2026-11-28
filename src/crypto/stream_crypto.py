@@ -20,7 +20,7 @@ from .exceptions import (
     IntegrityError,
     TruncatedStreamError,
     CryptoFileError,
-    CryptoError
+    CryptoError,
 )
 from .password_utils import prepare_password
 from config import MAX_KDF_MEMORY_COST, MAX_KDF_PARALLELISM, MAX_KDF_TIME_COST
@@ -38,7 +38,9 @@ def _record_aad(
     plaintext_length: int,
 ) -> bytes:
     """Encode the canonical CRP1 record AAD."""
-    metadata = _RECORD_METADATA_STRUCT.pack(counter, end_flag, plaintext_length)
+    metadata = _RECORD_METADATA_STRUCT.pack(
+        counter, end_flag, plaintext_length
+    )
     return b"CRP1-RECORD\x00" + header + metadata
 
 
@@ -71,7 +73,9 @@ def _read_up_to(stream: BinaryIO, size: int) -> bytes:
         if not chunk:
             break
         if len(chunk) > size - len(data):
-            raise ValidationError("The stream returned more bytes than requested.")
+            raise ValidationError(
+                "The stream returned more bytes than requested."
+            )
         data.extend(chunk)
     return bytes(data)
 
@@ -79,7 +83,7 @@ def _read_up_to(stream: BinaryIO, size: int) -> bytes:
 def encrypt_stream(
     src_stream: BinaryIO,
     password: Union[str, bytes],
-    config: Crypto = Crypto()
+    config: Crypto = Crypto(),
 ) -> Iterator[bytes]:
     """Yield a header and authenticated ciphertext records for a binary stream.
 
@@ -106,9 +110,9 @@ def encrypt_stream(
     """
     if not hasattr(src_stream, "read") or not callable(src_stream.read):
         raise ValidationError("The source stream must have a 'read' method.")
-    
+
     if not isinstance(password, (str, bytes)):
-        raise ValidationError("The password must be of type 'str' or 'bytes'.")
+        raise ValidationError("The password must be a string or bytes.")
     if config.MAGIC_BYTES != _FORMAT_MAGIC:
         raise UnsupportedVersionError("Unsupported version or magic ID.")
     pwd_bytes = _password_bytes(password)
@@ -142,7 +146,7 @@ def encrypt_stream(
             config.MEMORY_COST,
             config.PARALLELISM,
             config.CHUNK_SIZE,
-            nonce_base
+            nonce_base,
         )
         yield header
 
@@ -169,24 +173,30 @@ def encrypt_stream(
                 len(chunk),
             )
 
-            encrypted_chunk = cipher.encrypt(key, nonce, chunk, associated_data=aad)
+            encrypted_chunk = cipher.encrypt(
+                key, nonce, chunk, associated_data=aad
+            )
             yield encrypted_chunk
 
             chunk = next_chunk
             counter += 1
 
     except (OSError, IOError) as e:
-        raise CryptoFileError("I/O error while reading the source stream.") from e
+        raise CryptoFileError(
+            "I/O error while reading the source stream."
+        ) from e
     except Exception as e:
         if isinstance(e, CryptoError):
             raise
-        raise ValidationError(f"Unexpected error during encryption: {e}") from e
+        raise ValidationError(
+            f"Unexpected error during encryption: {e}"
+        ) from e
 
 
 def decrypt_stream(
     src_stream: BinaryIO,
     password: Union[str, bytes],
-    default_config: Crypto = Crypto()
+    default_config: Crypto = Crypto(),
 ) -> Iterator[bytes]:
     """Authenticate and yield plaintext records from an encrypted stream.
 
@@ -217,7 +227,7 @@ def decrypt_stream(
         raise ValidationError("The source stream must have a 'read' method.")
 
     if not isinstance(password, (str, bytes)):
-        raise ValidationError("The password must be of type 'str' or 'bytes'.")
+        raise ValidationError("The password must be a string or bytes.")
     if isinstance(password, str) and any(
         0xD800 <= ord(character) <= 0xDFFF for character in password
     ):
@@ -227,13 +237,15 @@ def decrypt_stream(
         default_config.MAX_CHUNK_SIZE <= 0
         or default_config.MAX_CHUNK_SIZE > ABSOLUTE_MAX_CHUNK_SIZE
     ):
-        raise ValidationError("Maximum limit for invalid chunks in the configuration.")
+        raise ValidationError("The maximum chunk size is invalid.")
 
     try:
         header_size = _HEADER_STRUCT.size
         header = _read_up_to(src_stream, header_size)
         if len(header) < header_size:
-            raise HeaderError("The stream is too short to contain a valid header.")
+            raise HeaderError(
+                "The stream is too short to contain a valid header."
+            )
 
         (
             magic,
@@ -259,23 +271,26 @@ def decrypt_stream(
             or (
                 not test_profile
                 and (
-                    memory_cost < 64 * 1024
-                    or time_cost < 3
-                    or parallelism < 4
+                    memory_cost < 64 * 1024 or time_cost < 3 or parallelism < 4
                 )
             )
-            or memory_cost > min(default_config.MAX_MEMORY_COST, MAX_KDF_MEMORY_COST)
+            or memory_cost
+            > min(default_config.MAX_MEMORY_COST, MAX_KDF_MEMORY_COST)
             or time_cost > min(default_config.MAX_TIME_COST, MAX_KDF_TIME_COST)
-            or parallelism > min(default_config.MAX_PARALLELISM, MAX_KDF_PARALLELISM)
+            or parallelism
+            > min(default_config.MAX_PARALLELISM, MAX_KDF_PARALLELISM)
         ):
-            raise HeaderError("Argon2id header parameters are outside the permitted security limits.")
+            raise HeaderError(
+                "Argon2id header parameters are outside the permitted "
+                "security limits."
+            )
 
         if (
             chunk_size <= 0
             or chunk_size > default_config.MAX_CHUNK_SIZE
             or chunk_size > ABSOLUTE_MAX_CHUNK_SIZE
         ):
-            raise HeaderError("Chunk size read from the invalid header.")
+            raise HeaderError("Chunk size in the header is invalid.")
 
         derivator = KeyDerivator(
             length=32,
@@ -283,30 +298,41 @@ def decrypt_stream(
             time_cost=time_cost,
             parallelism=parallelism,
             profile=KDFProfile.TEST if test_profile else KDFProfile.DECRYPTION,
-            max_memory_cost=min(default_config.MAX_MEMORY_COST, MAX_KDF_MEMORY_COST),
+            max_memory_cost=min(
+                default_config.MAX_MEMORY_COST, MAX_KDF_MEMORY_COST
+            ),
             max_time_cost=min(default_config.MAX_TIME_COST, MAX_KDF_TIME_COST),
-            max_parallelism=min(default_config.MAX_PARALLELISM, MAX_KDF_PARALLELISM),
+            max_parallelism=min(
+                default_config.MAX_PARALLELISM, MAX_KDF_PARALLELISM
+            ),
         )
         key = derivator.derive(pwd_bytes, salt)
 
         cipher = AESCipher()
         counter = 0
         encrypted_chunk_size = chunk_size + TAG_SIZE
-        
+
         encrypted_chunk = _read_up_to(src_stream, encrypted_chunk_size)
         final_block_verified = False
         is_last_block = False
 
         if not encrypted_chunk:
-            raise TruncatedStreamError("The stream does not contain any data blocks.")
+            raise TruncatedStreamError(
+                "The stream does not contain any data blocks."
+            )
 
         while not is_last_block:
-            next_encrypted_chunk = _read_up_to(src_stream, encrypted_chunk_size)
+            next_encrypted_chunk = _read_up_to(
+                src_stream, encrypted_chunk_size
+            )
             if not next_encrypted_chunk:
                 is_last_block = True
 
             if len(encrypted_chunk) < TAG_SIZE:
-                raise IntegrityError("The cipher block is too short to hold the authentication tag.")
+                raise IntegrityError(
+                    "The cipher block is too short to hold the "
+                    "authentication tag."
+                )
 
             ciphertext_body = encrypted_chunk[:-TAG_SIZE]
             tag = encrypted_chunk[-TAG_SIZE:]
@@ -321,9 +347,14 @@ def decrypt_stream(
             aad = _record_aad(header, counter, end_flag, n)
 
             try:
-                plaintext = cipher.decrypt(key, nonce, full_ciphertext, associated_data=aad)
+                plaintext = cipher.decrypt(
+                    key, nonce, full_ciphertext, associated_data=aad
+                )
             except Exception as e:
-                raise IntegrityError("GCM authentication failed: corrupted data or incorrect password.") from e
+                raise IntegrityError(
+                    "GCM authentication failed: corrupted data or "
+                    "incorrect password."
+                ) from e
 
             if is_last_block:
                 final_block_verified = True
@@ -334,11 +365,17 @@ def decrypt_stream(
             counter += 1
 
         if not final_block_verified:
-            raise TruncatedStreamError("The stream was interrupted before reaching the end marker.")
+            raise TruncatedStreamError(
+                "The stream was interrupted before reaching the end marker."
+            )
 
     except (OSError, IOError) as e:
-        raise CryptoFileError("I/O error while reading the encrypted stream.") from e
+        raise CryptoFileError(
+            "I/O error while reading the encrypted stream."
+        ) from e
     except CryptoError:
         raise
     except Exception as e:
-        raise ValidationError(f"Unexpected error during decryption: {e}") from e
+        raise ValidationError(
+            f"Unexpected error during decryption: {e}"
+        ) from e

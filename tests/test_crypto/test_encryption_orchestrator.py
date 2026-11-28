@@ -15,7 +15,7 @@ from config import KDFProfile
 from crypto.key_derivator import KeyDerivator
 
 
-PASSWORD = "mot de passe de test"
+PASSWORD = "test passphrase"
 
 
 @pytest.fixture
@@ -43,7 +43,7 @@ def test_wrong_password_raises_integrity_error(orchestrator):
     encrypted = orchestrator.encrypt(PASSWORD, b"secret")
 
     with pytest.raises(IntegrityError):
-        orchestrator.decrypt("mauvais mot de passe", encrypted)
+        orchestrator.decrypt("wrong passphrase", encrypted)
 
 
 def test_modified_ciphertext_raises_value_error(orchestrator):
@@ -203,7 +203,10 @@ def test_versioned_records_normalize_unicode_passwords(
 ):
     encrypted = orchestrator.encrypt(encryption_password, b"Unicode password")
 
-    assert orchestrator.decrypt(decryption_password, encrypted) == b"Unicode password"
+    assert (
+        orchestrator.decrypt(decryption_password, encrypted)
+        == b"Unicode password"
+    )
 
 
 def test_unversioned_data_is_rejected(orchestrator):
@@ -250,7 +253,9 @@ def test_recorded_kdf_parameters_are_used_for_decryption(orchestrator):
 
 def test_weak_kdf_metadata_requires_test_profile(orchestrator):
     encrypted = orchestrator.encrypt(PASSWORD, b"data")
-    production_orchestrator = EncryptionOrchestrator(KeyDerivator(), AESCipher())
+    production_orchestrator = EncryptionOrchestrator(
+        KeyDerivator(), AESCipher()
+    )
 
     with pytest.raises(ValidationError, match="below the production minimums"):
         production_orchestrator.decrypt(PASSWORD, encrypted)
@@ -318,7 +323,9 @@ def test_same_nonce_is_allowed_for_different_keys_without_retaining_keys(
     def fake_token_bytes(size):
         return next(fixed_values[size])
 
-    monkeypatch.setattr("crypto.encryption_orchestrator.secrets.token_bytes", fake_token_bytes)
+    monkeypatch.setattr(
+        "crypto.encryption_orchestrator.secrets.token_bytes", fake_token_bytes
+    )
 
     first = orchestrator.encrypt(PASSWORD, b"first")
     second = orchestrator.encrypt(PASSWORD, b"second")
@@ -350,7 +357,9 @@ def test_unexpected_aes_encrypt_error_is_wrapped(orchestrator, monkeypatch):
     assert "private dependency detail" not in str(error.value)
 
 
-def test_unexpected_key_derivation_error_is_wrapped_on_decrypt(orchestrator, monkeypatch):
+def test_unexpected_key_derivation_error_is_wrapped_on_decrypt(
+    orchestrator, monkeypatch
+):
     encrypted = orchestrator.encrypt(PASSWORD, b"data")
 
     def fail_derive(*args, **kwargs):

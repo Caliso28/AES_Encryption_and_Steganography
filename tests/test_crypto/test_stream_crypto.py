@@ -27,7 +27,7 @@ from crypto.password_utils import prepare_password
 from crypto.stream_crypto import _record_aad, decrypt_stream, encrypt_stream
 
 
-PASSWORD = "mot de passe de test"
+PASSWORD = "test passphrase"
 
 
 def test_format_sizes_are_fixed_constants():
@@ -60,7 +60,9 @@ def encrypt(
         PARALLELISM=1,
         KDF_PROFILE=KDFProfile.TEST,
     )
-    return b"".join(encrypt_stream(io.BytesIO(data), password, effective_config))
+    return b"".join(
+        encrypt_stream(io.BytesIO(data), password, effective_config)
+    )
 
 
 def test_new_stream_uses_crp1(config):
@@ -73,12 +75,15 @@ def test_record_aad_uses_exact_header_and_big_endian_metadata():
     header = b"CRP1" + bytes(range(36))
     metadata = struct.pack(">QBI", 2, 0x01, 7)
 
-    assert _record_aad(
-        header,
-        2,
-        0x01,
-        7,
-    ) == b"CRP1-RECORD\x00" + header + metadata
+    assert (
+        _record_aad(
+            header,
+            2,
+            0x01,
+            7,
+        )
+        == b"CRP1-RECORD\x00" + header + metadata
+    )
 
 
 def test_password_preparation_normalizes_then_encodes():
@@ -94,19 +99,31 @@ def test_password_preparation_rejects_non_string_values(password):
         prepare_password(password)
 
 
-@pytest.mark.parametrize("data", [b"", b"a", b"x" * 31, b"x" * 32, b"x" * 33, b"x" * 97])
+@pytest.mark.parametrize(
+    "data", [b"", b"a", b"x" * 31, b"x" * 32, b"x" * 33, b"x" * 97]
+)
 def test_stream_round_trip_across_chunk_boundaries(config, data):
     encrypted = b"".join(encrypt_stream(io.BytesIO(data), PASSWORD, config))
 
     assert len(encrypted[:40]) == 40
-    assert b"".join(decrypt_stream(io.BytesIO(encrypted), PASSWORD, config)) == data
+    assert (
+        b"".join(decrypt_stream(io.BytesIO(encrypted), PASSWORD, config))
+        == data
+    )
 
 
 @pytest.mark.parametrize("password", [PASSWORD, PASSWORD.encode("utf-8")])
-def test_stream_round_trip_accepts_string_and_bytes_passwords(config, password):
-    encrypted = b"".join(encrypt_stream(io.BytesIO(b"secret"), password, config))
+def test_stream_round_trip_accepts_string_and_bytes_passwords(
+    config, password
+):
+    encrypted = b"".join(
+        encrypt_stream(io.BytesIO(b"secret"), password, config)
+    )
 
-    assert b"".join(decrypt_stream(io.BytesIO(encrypted), password, config)) == b"secret"
+    assert (
+        b"".join(decrypt_stream(io.BytesIO(encrypted), password, config))
+        == b"secret"
+    )
 
 
 @pytest.mark.parametrize(
@@ -127,9 +144,12 @@ def test_stream_normalizes_unicode_passwords(
         config,
     )
 
-    assert b"".join(
-        decrypt_stream(io.BytesIO(encrypted), decryption_password, config)
-    ) == b"Unicode password"
+    assert (
+        b"".join(
+            decrypt_stream(io.BytesIO(encrypted), decryption_password, config)
+        )
+        == b"Unicode password"
+    )
 
 
 def test_wrong_password_is_rejected(config):
@@ -190,7 +210,9 @@ def test_unsafe_kdf_parameters_in_header_are_rejected(
         b"n" * 4,
     )
 
-    with pytest.raises(HeaderError, match="outside the permitted security limits"):
+    with pytest.raises(
+        HeaderError, match="outside the permitted security limits"
+    ):
         b"".join(decrypt_stream(io.BytesIO(header), PASSWORD, config))
 
 
@@ -232,7 +254,9 @@ def test_zero_chunk_size_in_header_is_rejected(config):
         b"".join(decrypt_stream(io.BytesIO(header), PASSWORD, config))
 
 
-def test_chunk_size_above_configured_maximum_is_rejected_before_body_read(config):
+def test_chunk_size_above_configured_maximum_is_rejected_before_body_read(
+    config,
+):
     header = struct.pack(
         ">4s16sIIII4s",
         config.MAGIC_BYTES,
@@ -289,12 +313,14 @@ def test_decryption_maximum_above_absolute_limit_is_rejected(config):
 
     with pytest.raises(
         ValidationError,
-        match="Maximum limit for invalid chunks in the configuration",
+        match="The maximum chunk size is invalid",
     ):
         b"".join(decrypt_stream(io.BytesIO(b""), PASSWORD, invalid_config))
 
 
-def test_chunk_size_above_absolute_maximum_is_rejected_before_body_read(config):
+def test_chunk_size_above_absolute_maximum_is_rejected_before_body_read(
+    config,
+):
     permissive_config = replace(
         config,
         MAX_CHUNK_SIZE=ABSOLUTE_MAX_CHUNK_SIZE,
@@ -330,7 +356,9 @@ def test_chunk_size_above_absolute_maximum_is_rejected_before_body_read(config):
 def test_low_cost_encryption_requires_explicit_test_profile(config):
     production_config = replace(config, KDF_PROFILE=KDFProfile.PRODUCTION)
 
-    with pytest.raises(ValidationError, match="Production Argon2id parameters"):
+    with pytest.raises(
+        ValidationError, match="Production Argon2id parameters"
+    ):
         b"".join(
             encrypt_stream(io.BytesIO(b"data"), PASSWORD, production_config)
         )
@@ -340,7 +368,9 @@ def test_low_cost_stream_decryption_requires_test_profile(config):
     encrypted = encrypt(b"secret", config=config)
     production_config = replace(config, KDF_PROFILE=KDFProfile.PRODUCTION)
 
-    with pytest.raises(HeaderError, match="outside the permitted security limits"):
+    with pytest.raises(
+        HeaderError, match="outside the permitted security limits"
+    ):
         b"".join(
             decrypt_stream(io.BytesIO(encrypted), PASSWORD, production_config)
         )
@@ -352,16 +382,21 @@ def test_configured_maximum_chunk_size_is_accepted(config):
         encrypt_stream(io.BytesIO(b"x" * 65), PASSWORD, bounded_config)
     )
 
-    assert b"".join(
-        decrypt_stream(io.BytesIO(encrypted), PASSWORD, bounded_config)
-    ) == b"x" * 65
+    assert (
+        b"".join(
+            decrypt_stream(io.BytesIO(encrypted), PASSWORD, bounded_config)
+        )
+        == b"x" * 65
+    )
 
 
 def test_stream_with_header_but_no_data_is_truncated(config):
     encrypted_header = encrypt(b"", config=config)[:40]
 
     with pytest.raises(TruncatedStreamError):
-        b"".join(decrypt_stream(io.BytesIO(encrypted_header), PASSWORD, config))
+        b"".join(
+            decrypt_stream(io.BytesIO(encrypted_header), PASSWORD, config)
+        )
 
 
 @pytest.mark.parametrize("password", [None, 123, bytearray(b"password")])
@@ -402,11 +437,14 @@ def test_stream_read_error_is_wrapped(config):
         def read(self, size: int | None = -1) -> bytes:
             raise OSError("disk error")
 
-    with pytest.raises(CryptoFileError, match="I/O error"):
+    with pytest.raises(CryptoFileError, match="I/O error") as encryption_error:
         b"".join(encrypt_stream(FailingStream(), PASSWORD, config))
 
-    with pytest.raises(CryptoFileError, match="I/O error"):
+    with pytest.raises(CryptoFileError, match="I/O error") as decryption_error:
         b"".join(decrypt_stream(FailingStream(), PASSWORD, config))
+
+    assert isinstance(encryption_error.value.__cause__, OSError)
+    assert isinstance(decryption_error.value.__cause__, OSError)
 
 
 class ShortReadStream(io.BytesIO):
@@ -418,11 +456,14 @@ class ShortReadStream(io.BytesIO):
 
 def test_stream_round_trip_handles_short_reads(config):
     plaintext = b"partial reads must not split authenticated records" * 3
-    encrypted = b"".join(encrypt_stream(ShortReadStream(plaintext), PASSWORD, config))
+    encrypted = b"".join(
+        encrypt_stream(ShortReadStream(plaintext), PASSWORD, config)
+    )
 
-    assert b"".join(
-        decrypt_stream(ShortReadStream(encrypted), PASSWORD, config)
-    ) == plaintext
+    assert (
+        b"".join(decrypt_stream(ShortReadStream(encrypted), PASSWORD, config))
+        == plaintext
+    )
 
 
 @pytest.mark.parametrize(
@@ -482,7 +523,12 @@ def test_crp1_record_authentication_includes_exact_header(config):
         associated_data=aad,
     )
 
-    assert b"".join(decrypt_stream(io.BytesIO(header + ciphertext), PASSWORD, config)) == plaintext
+    assert (
+        b"".join(
+            decrypt_stream(io.BytesIO(header + ciphertext), PASSWORD, config)
+        )
+        == plaintext
+    )
 
 
 def test_crp1_uses_nfc_password_normalization(config):
@@ -513,12 +559,20 @@ def test_crp1_uses_nfc_password_normalization(config):
         associated_data=_record_aad(header, 0, 0x01, 6),
     )
 
-    assert b"".join(
-        decrypt_stream(io.BytesIO(header + ciphertext), password, config)
-    ) == b"legacy"
-    assert b"".join(
-        decrypt_stream(io.BytesIO(header + ciphertext), "caf\u00e9", config)
-    ) == b"legacy"
+    assert (
+        b"".join(
+            decrypt_stream(io.BytesIO(header + ciphertext), password, config)
+        )
+        == b"legacy"
+    )
+    assert (
+        b"".join(
+            decrypt_stream(
+                io.BytesIO(header + ciphertext), "caf\u00e9", config
+            )
+        )
+        == b"legacy"
+    )
 
 
 @pytest.mark.parametrize("invalid_read", [None, "", []])
@@ -572,7 +626,9 @@ def test_reordered_records_are_rejected(config):
 
     with pytest.raises(IntegrityError):
         b"".join(
-            decrypt_stream(io.BytesIO(header + second + first), PASSWORD, config)
+            decrypt_stream(
+                io.BytesIO(header + second + first), PASSWORD, config
+            )
         )
 
 
@@ -615,3 +671,62 @@ def test_truncated_authentication_tag_is_rejected(config, truncated_size):
                 config,
             )
         )
+
+
+def test_stream_round_trip_handles_fragmented_header_and_records(config):
+    class FragmentedStream(io.BytesIO):
+        def read(self, size=-1):
+            if size is None or size < 0:
+                return super().read(size)
+            return super().read(1)
+
+    plaintext = b"fragmented stream " * 100
+    encrypted = encrypt(plaintext, config=config)
+
+    assert (
+        b"".join(decrypt_stream(FragmentedStream(encrypted), PASSWORD, config))
+        == plaintext
+    )
+
+
+def test_nonblocking_stream_read_error_is_wrapped(config):
+    class NonBlockingStream:
+        def read(self, size=-1):
+            raise BlockingIOError("temporarily unavailable")
+
+    with pytest.raises(CryptoFileError, match="I/O error"):
+        b"".join(encrypt_stream(NonBlockingStream(), PASSWORD, config))
+
+    with pytest.raises(CryptoFileError, match="I/O error"):
+        b"".join(decrypt_stream(NonBlockingStream(), PASSWORD, config))
+
+
+def test_crp1_counter_boundary_metadata_is_packed_exactly():
+    header = b"CRP1" + bytes(36)
+    aad = _record_aad(header, (1 << 64) - 1, 0x01, 0)
+    assert aad[-13:] == struct.pack(">QBI", (1 << 64) - 1, 0x01, 0)
+
+
+def test_crp1_counter_overflow_is_rejected():
+    with pytest.raises(struct.error):
+        _record_aad(b"CRP1" + bytes(36), 1 << 64, 0x01, 0)
+
+
+def test_large_stream_round_trip_is_fragmented_and_complete(config):
+    plaintext = bytes(range(256)) * 16384
+    encrypted = b"".join(
+        encrypt_stream(
+            io.BytesIO(plaintext),
+            PASSWORD,
+            replace(config, CHUNK_SIZE=1024),
+        )
+    )
+
+    decrypted = b"".join(
+        decrypt_stream(
+            ShortReadStream(encrypted),
+            PASSWORD,
+            replace(config, CHUNK_SIZE=1024),
+        )
+    )
+    assert decrypted == plaintext

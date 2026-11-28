@@ -27,7 +27,8 @@ class KDFProfile(str, Enum):
 
 @dataclass(frozen=True)
 class Crypto:
-    """Magic identifier, chunking, and Argon2id parameters for crypto operations.
+    """Magic identifier, chunking, and Argon2id parameters for cryptographic
+    operations.
 
     Structural format sizes are fixed by the module-level constants. The
     defaults define production Argon2id costs and maximum accepted resource
@@ -42,7 +43,8 @@ class Crypto:
         PARALLELISM: Default Argon2id lane count.
         KDF_PROFILE: Security policy applied to parameters used for encryption.
         MAX_TIME_COST: Maximum KDF iterations accepted from a file header.
-        MAX_MEMORY_COST: Maximum KDF memory accepted from a file header, in KiB.
+        MAX_MEMORY_COST: Maximum KDF memory accepted from a file header,
+            in KiB.
         MAX_PARALLELISM: Maximum KDF lanes accepted from a file header.
         MAX_CHUNK_SIZE: Maximum plaintext chunk size accepted from a header,
             which may be lowered but not raised above
@@ -77,7 +79,10 @@ class Files:
     """Mutable default paths and other settings for file operations."""
 
     dest_path: str | Path | None = None
+    output_name: str | None = None
 
 
 files: Files = Files()
-"""Project-wide file-operation settings used when a function destination is omitted."""
+"""Project-wide file-operation settings when a function destination is
+omitted.
+"""
