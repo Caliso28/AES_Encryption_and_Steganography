@@ -21,7 +21,8 @@ def package_docs(site_dir: Path) -> None:
 
 @event_priority(-110)
 def on_post_build(config) -> None:
-    # Run after mkdocs-exporter has written the aggregated PDF.
+    # The exporter writes the aggregate PDF earlier in post-build; packaging
+    # must run afterward so the offline archive includes the complete site.
     package_docs(Path(config["site_dir"]))
 
 

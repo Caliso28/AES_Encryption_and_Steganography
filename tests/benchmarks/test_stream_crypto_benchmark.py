@@ -1,4 +1,7 @@
-"""Opt-in stream benchmarks: pytest -o addopts= -m benchmark tests/benchmarks."""
+"""Opt-in stream benchmarks.
+
+Run with ``pytest -o addopts= -m benchmark tests/benchmarks``.
+"""
 
 import io
 
@@ -8,7 +11,7 @@ from config import Crypto, KDFProfile
 from crypto.stream_crypto import decrypt_stream, encrypt_stream
 
 
-PASSWORD = "mot de passe de benchmark"
+PASSWORD = "benchmark passphrase"
 
 
 @pytest.fixture
@@ -33,7 +36,10 @@ def test_encrypt_stream_benchmark(benchmark, config, size):
         rounds=3,
     )
 
-    assert b"".join(decrypt_stream(io.BytesIO(encrypted), PASSWORD, config)) == data
+    assert (
+        b"".join(decrypt_stream(io.BytesIO(encrypted), PASSWORD, config))
+        == data
+    )
 
 
 @pytest.mark.benchmark
@@ -43,7 +49,9 @@ def test_decrypt_stream_benchmark(benchmark, config, size):
     encrypted = b"".join(encrypt_stream(io.BytesIO(data), PASSWORD, config))
 
     decrypted = benchmark.pedantic(
-        lambda: b"".join(decrypt_stream(io.BytesIO(encrypted), PASSWORD, config)),
+        lambda: b"".join(
+            decrypt_stream(io.BytesIO(encrypted), PASSWORD, config)
+        ),
         iterations=1,
         rounds=3,
     )

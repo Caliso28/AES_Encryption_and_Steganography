@@ -65,7 +65,9 @@ joining all chunks in memory.
 - accept a source path and an optional existing destination **directory**;
 - use `files.dest_path` from `config.py` when no destination argument is
   provided, falling back to the source directory when that setting is `None`;
-- choose a numbered output filename rather than overwrite an existing file;
+- choose a numbered output filename rather than overwrite an existing file,
+  using parentheses before the extension (for example,
+  `document_encrypted(1).pdf`);
 - stage results in a temporary file in the destination directory;
 - synchronize the completed temporary file before publication;
 - publish with atomic no-replace semantics, so concurrent processes use
@@ -75,6 +77,16 @@ Publication uses a hard link within the destination filesystem. That
 filesystem must support hard links; if it does not, the operation fails rather
 than falling back to an overwrite-prone rename. Synchronizing the file contents
 does not guarantee that the directory entry survives a sudden power loss.
+
+`AtomicOutput` is a single-use context manager: write to its stream and call
+`commit` at most once while the context is open. Exiting without committing
+discards the temporary file. A synchronization or publication failure raises
+an error and leaves the destination unpublished; context exit still attempts
+to remove the temporary file. If removal fails, it is logged but does not
+replace the original error, and the temporary path is retained on the
+`AtomicOutput` instance for manual cleanup. After a successful commit, the
+published file is not rolled back if later code fails; a cleanup failure may
+leave both the published file and temporary file in place.
 
 Set the project-wide default by changing the existing mutable settings object
 in `config.py`, for example `files.dest_path = Path("output")`. An explicit

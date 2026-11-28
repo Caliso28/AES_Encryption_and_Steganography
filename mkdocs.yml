@@ -83,9 +83,8 @@ plugins:
         pdf:
           enabled: !ENV [MKDOCS_EXPORTER_PDF_ENABLED, true]
           concurrency: 4
-          aggregator:
-            enabled: true
-            output: documentation.pdf
+          books:
+            - output: documentation.pdf
       buttons:
         - title: View as PDF
           icon: material-file-move-outline

@@ -15,9 +15,10 @@ def prepare_password(password: str) -> bytes:
             as UTF-8.
     """
     if not isinstance(password, str):
-        raise ValidationError("The password must be of type 'str'.")
+        raise ValidationError("The password must be a string.")
     try:
         return unicodedata.normalize("NFC", password).encode("utf-8")
     except UnicodeEncodeError as error:
-        raise ValidationError("The password cannot be encoded in UTF-8.") from error
-
+        raise ValidationError(
+            "The password cannot be encoded in UTF-8."
+        ) from error

@@ -2,7 +2,8 @@
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.exceptions import InvalidTag
-from .exceptions import ValidationError, IntegrityError
+from .exceptions import CryptoError, ValidationError, IntegrityError
+
 
 class AESCipher:
     """Encrypt and authenticate bytes with AES-GCM.
@@ -11,7 +12,13 @@ class AESCipher:
     responsibility. Nonces must be unique for each encryption under a key.
     """
 
-    def encrypt(self, key: bytes, nonce: bytes, data: bytes, associated_data: bytes|None=None) -> bytes:
+    def encrypt(
+        self,
+        key: bytes,
+        nonce: bytes,
+        data: bytes,
+        associated_data: bytes | None = None,
+    ) -> bytes:
         """Encrypt bytes and append the GCM authentication tag.
 
         Args:
@@ -26,6 +33,8 @@ class AESCipher:
         Raises:
             ValidationError: If an argument has an invalid type or the key or
                 nonce has an invalid length.
+            CryptoError: If the underlying AES-GCM operation fails
+                unexpectedly.
         """
         if not isinstance(key, bytes):
             raise ValidationError("AES key must be bytes.")
@@ -33,27 +42,40 @@ class AESCipher:
             raise ValidationError("Nonce must be bytes.")
         if not isinstance(data, bytes):
             raise ValidationError("Data must be bytes.")
-        if associated_data is not None and not isinstance(associated_data, bytes):
+        if associated_data is not None and not isinstance(
+            associated_data, bytes
+        ):
             raise ValidationError("Associated data must be bytes or None.")
 
-        # GCM's 96-bit nonce is its standard efficient size and keeps nonce
-        # construction consistent across the in-memory and stream APIs.
+        # GCM's 96-bit nonce is the standard construction size shared by both
+        # framing implementations, allowing callers to pass exactly 12 bytes.
         if len(nonce) != 12:
-            raise ValidationError("Nonce length is not optimal.")
+            raise ValidationError("Nonce must be 12 bytes.")
         if len(key) not in (16, 24, 32):
-            raise ValidationError("Invalid AES key length.")
+            raise ValidationError("AES key must be 16, 24, or 32 bytes.")
 
-        aesgcm = AESGCM(key)
-        return aesgcm.encrypt(nonce, data, associated_data=associated_data)
+        try:
+            return AESGCM(key).encrypt(
+                nonce, data, associated_data=associated_data
+            )
+        except Exception as error:
+            raise CryptoError("AES-GCM encryption failed.") from error
 
-    def decrypt(self, key: bytes, nonce: bytes, ciphertext: bytes, associated_data: bytes|None=None) -> bytes:
+    def decrypt(
+        self,
+        key: bytes,
+        nonce: bytes,
+        ciphertext: bytes,
+        associated_data: bytes | None = None,
+    ) -> bytes:
         """Authenticate and decrypt an AES-GCM ciphertext.
 
         Args:
             key: AES key of 16, 24, or 32 bytes.
             nonce: The 12-byte nonce used for encryption.
             ciphertext: Ciphertext including its authentication tag.
-            associated_data: The same optional bytes supplied during encryption.
+            associated_data: The same optional bytes supplied during
+                encryption.
 
         Returns:
             The authenticated plaintext.
@@ -63,6 +85,8 @@ class AESCipher:
                 nonce has an invalid length.
             IntegrityError: If authentication fails, including for a wrong key,
                 nonce, associated-data value, or modified ciphertext.
+            CryptoError: If the underlying AES-GCM operation fails
+                unexpectedly.
         """
         if not isinstance(key, bytes):
             raise ValidationError("AES key must be bytes.")
@@ -70,16 +94,21 @@ class AESCipher:
             raise ValidationError("Nonce must be bytes.")
         if not isinstance(ciphertext, bytes):
             raise ValidationError("Ciphertext must be bytes.")
-        if associated_data is not None and not isinstance(associated_data, bytes):
+        if associated_data is not None and not isinstance(
+            associated_data, bytes
+        ):
             raise ValidationError("Associated data must be bytes or None.")
 
         if len(nonce) != 12:
-            raise ValidationError("Nonce length is not optimal.")
+            raise ValidationError("Nonce must be 12 bytes.")
         if len(key) not in (16, 24, 32):
-            raise ValidationError("Invalid AES key length.")
+            raise ValidationError("AES key must be 16, 24, or 32 bytes.")
 
-        aesgcm = AESGCM(key)
         try:
-            return aesgcm.decrypt(nonce, ciphertext, associated_data=associated_data)
-        except InvalidTag:
-            raise IntegrityError("Decryption impossible")
+            return AESGCM(key).decrypt(
+                nonce, ciphertext, associated_data=associated_data
+            )
+        except InvalidTag as error:
+            raise IntegrityError("AES-GCM authentication failed.") from error
+        except Exception as error:
+            raise CryptoError("AES-GCM decryption failed.") from error

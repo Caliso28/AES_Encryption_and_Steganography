@@ -78,7 +78,7 @@ class EncryptionOrchestrator:
             if not password_bytes:
                 raise ValidationError("The password must not be empty.")
             if not isinstance(data, bytes):
-                raise ValidationError("The data to be encrypted must be of the 'byte' type.")
+                raise ValidationError("Data to encrypt must be the byte type.")
 
             metadata = self._metadata()
             salt = secrets.token_bytes(16)
@@ -86,7 +86,10 @@ class EncryptionOrchestrator:
             nonce = secrets.token_bytes(12)
 
             ciphertext = self.aes_cipher.encrypt(
-                key, nonce, data, associated_data=self._associated_data(metadata)
+                key,
+                nonce,
+                data,
+                associated_data=self._associated_data(metadata),
             )
             return {
                 **metadata,
@@ -97,7 +100,9 @@ class EncryptionOrchestrator:
         except CryptoError:
             raise
         except Exception as e:
-            raise ValidationError("Failure to validate or encrypt the data.") from e
+            raise ValidationError(
+                "Failure to validate or encrypt the data."
+            ) from e
 
     def decrypt(self, password: str, encrypted_data: dict) -> bytes:
         """Decode, authenticate, and decrypt an encrypted payload.
@@ -118,20 +123,25 @@ class EncryptionOrchestrator:
         """
         try:
             if not isinstance(encrypted_data, dict):
-                raise ValidationError("The numerical data must be a dictionary.")
+                raise ValidationError("Encrypted data must be a dictionary.")
 
             if any(field not in encrypted_data for field in _VERSIONED_FIELDS):
                 raise ValidationError(
-                    "One or more fields in the numerical data are missing."
+                    "One or more required encrypted-data fields are missing."
                 )
             metadata = self._validate_metadata(encrypted_data)
 
-            encoded_values = tuple(encrypted_data[field] for field in _DATA_FIELDS)
+            encoded_values = tuple(
+                encrypted_data[field] for field in _DATA_FIELDS
+            )
             if not all(isinstance(value, str) for value in encoded_values):
-                raise ValidationError("The fields containing numerical data must be in Base64.")
+                raise ValidationError(
+                    "Salt, nonce, and ciphertext fields must be in Base64."
+                )
 
             salt, nonce, ciphertext = (
-                base64.b64decode(value, validate=True) for value in encoded_values
+                base64.b64decode(value, validate=True)
+                for value in encoded_values
             )
             if len(salt) != 16:
                 raise ValidationError("Invalid salt length.")
@@ -151,7 +161,9 @@ class EncryptionOrchestrator:
         except CryptoError:
             raise
         except Exception as e:
-            raise ValidationError("The cyphered datas or the password are invalid.") from e
+            raise ValidationError(
+                "The encrypted data or password is invalid."
+            ) from e
 
         try:
             key_derivator = self._derivator_for(metadata["kdf"])
@@ -176,7 +188,7 @@ class EncryptionOrchestrator:
             ) from e
 
     def _metadata(self) -> dict:
-        """Return the immutable algorithm and KDF parameters for this record."""
+        """Return immutable algorithm and KDF parameters for this record."""
         return {
             "version": _FORMAT_VERSION,
             "algorithm": _ALGORITHM,
@@ -193,7 +205,7 @@ class EncryptionOrchestrator:
 
     @staticmethod
     def _associated_data(metadata: dict) -> bytes:
-        """Serialize metadata canonically so AES-GCM authenticates its meaning."""
+        """Serialize metadata canonically for AES-GCM authentication."""
         return json.dumps(
             metadata, sort_keys=True, separators=(",", ":"), ensure_ascii=True
         ).encode("ascii")
@@ -202,14 +214,16 @@ class EncryptionOrchestrator:
         """Validate the versioned format metadata before deriving a key."""
         version = encrypted_data["version"]
         if isinstance(version, bool) or not isinstance(version, int):
-            raise ValidationError("The encrypted data version must be an integer.")
+            raise ValidationError(
+                "The encrypted data version must be an integer."
+            )
         if version != _FORMAT_VERSION:
             raise UnsupportedVersionError(
                 f"Unsupported in-memory encryption format version: {version}."
             )
         if any(field not in encrypted_data for field in _VERSIONED_FIELDS):
             raise ValidationError(
-                "One or more fields in the numerical data are missing."
+                "One or more required encrypted-data fields are missing."
             )
         if encrypted_data["algorithm"] != _ALGORITHM:
             raise ValidationError("The encryption algorithm is unsupported.")
@@ -228,20 +242,32 @@ class EncryptionOrchestrator:
         }:
             raise ValidationError("The Argon2id parameters are invalid.")
         if kdf["algorithm"] != _KDF_ALGORITHM:
-            raise ValidationError("The key derivation algorithm is unsupported.")
+            raise ValidationError(
+                "The key derivation algorithm is unsupported."
+            )
         for field in ("length", "memory_cost", "time_cost", "parallelism"):
             value = kdf[field]
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                raise ValidationError(f"The Argon2id {field} must be a positive integer.")
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value <= 0
+            ):
+                raise ValidationError(
+                    f"The Argon2id {field} must be a positive integer."
+                )
         if kdf["length"] not in (16, 24, 32):
-            raise ValidationError("The Argon2id key length is unsupported by AES-GCM.")
+            raise ValidationError(
+                "The Argon2id key length is unsupported by AES-GCM."
+            )
         if (
             kdf["memory_cost"] > MAX_KDF_MEMORY_COST
             or kdf["time_cost"] > MAX_KDF_TIME_COST
             or kdf["parallelism"] > MAX_KDF_PARALLELISM
             or kdf["memory_cost"] < 8 * kdf["parallelism"]
         ):
-            raise ValidationError("The Argon2id parameters exceed permitted limits.")
+            raise ValidationError(
+                "The Argon2id parameters exceed permitted limits."
+            )
         if self.key_derivator.profile is not KDFProfile.TEST and (
             kdf["memory_cost"] < 64 * 1024
             or kdf["time_cost"] < 3
@@ -262,7 +288,7 @@ class EncryptionOrchestrator:
         }
 
     def _derivator_for(self, parameters: dict) -> KeyDerivator:
-        """Use recorded KDF parameters, bounded by the local decryption policy."""
+        """Use recorded KDF parameters within the local decryption policy."""
         if (
             self.key_derivator.profile is KDFProfile.TEST
             and parameters["length"] == self.key_derivator.length

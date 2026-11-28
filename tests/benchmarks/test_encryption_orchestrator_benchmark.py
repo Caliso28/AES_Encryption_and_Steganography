@@ -1,4 +1,7 @@
-"""Opt-in orchestrator benchmarks: pytest -o addopts= -m benchmark tests/benchmarks."""
+"""Opt-in orchestrator benchmarks.
+
+Run with ``pytest -o addopts= -m benchmark tests/benchmarks``.
+"""
 
 import secrets
 
@@ -10,7 +13,7 @@ from config import KDFProfile
 from crypto.key_derivator import KeyDerivator
 
 
-PASSWORD = "mot de passe de benchmark"
+PASSWORD = "benchmark passphrase"
 
 
 @pytest.fixture

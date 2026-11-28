@@ -11,12 +11,12 @@ from config import (
     MAX_KDF_MEMORY_COST,
     MAX_KDF_TIME_COST,
 )
-from crypto.exceptions import KDFBusyError
+from crypto.exceptions import KDFBusyError, ValidationError
 from crypto.key_derivator import KeyDerivator
 
 
-PASSWORD = b"mot de passe de test"
-SALT = b"salt de test 1234"
+PASSWORD = b"test passphrase"
+SALT = b"test salt 1234"
 
 
 @pytest.fixture
@@ -34,11 +34,15 @@ def test_same_password_and_salt_produce_same_key(derivator):
 
 
 def test_different_passwords_produce_different_keys(derivator):
-    assert derivator.derive(PASSWORD, SALT) != derivator.derive(b"autre mot de passe", SALT)
+    assert derivator.derive(PASSWORD, SALT) != derivator.derive(
+        b"different passphrase", SALT
+    )
 
 
 def test_different_salts_produce_different_keys(derivator):
-    assert derivator.derive(PASSWORD, SALT) != derivator.derive(PASSWORD, b"another salt 123")
+    assert derivator.derive(PASSWORD, SALT) != derivator.derive(
+        PASSWORD, b"another salt 123"
+    )
 
 
 @pytest.mark.parametrize("length", [4, 16, 32, 64])
@@ -55,13 +59,14 @@ def test_derived_key_has_requested_length(length):
 
 
 def test_empty_salt_is_rejected(derivator):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError) as error:
         derivator.derive(PASSWORD, b"")
+    assert error.value.__cause__ is not None
 
 
 @pytest.mark.parametrize("salt", [b"x", b"x" * 7])
 def test_salt_shorter_than_argon2_minimum_is_rejected(derivator, salt):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError):
         derivator.derive(PASSWORD, salt)
 
 
@@ -80,7 +85,7 @@ def test_empty_password_is_supported_and_deterministic(derivator):
 
 
 def test_string_password_is_rejected(derivator):
-    with pytest.raises(TypeError, match="password must be bytes"):
+    with pytest.raises(ValidationError, match="Password must be bytes"):
         derivator.derive("password", SALT)
 
 
@@ -89,14 +94,16 @@ def test_key_derivator_does_not_normalize_prepared_bytes(derivator):
     decomposed = "e\u0301".encode("utf-8")
 
     assert composed != decomposed
-    assert derivator.derive(composed, SALT) != derivator.derive(decomposed, SALT)
+    assert derivator.derive(composed, SALT) != derivator.derive(
+        decomposed, SALT
+    )
 
 
 @pytest.mark.parametrize(
     "password",
     [
         b"plain ASCII",
-        "mot de passe avec accents éàù".encode("utf-8"),
+        "passphrase with accents \u00e9\u00e0\u00f9".encode("utf-8"),
         "密碼🔐".encode("utf-8"),
         ("very-long-password-" * 128).encode("utf-8"),
         b"bytes password",
@@ -109,15 +116,17 @@ def test_supported_passwords_produce_keys(derivator, password):
     assert len(key) == derivator.length
 
 
-@pytest.mark.parametrize("password", [None, 42, "password", bytearray(b"password")])
+@pytest.mark.parametrize(
+    "password", [None, 42, "password", bytearray(b"password")]
+)
 def test_unsupported_password_types_are_rejected(derivator, password):
-    with pytest.raises(TypeError):
+    with pytest.raises(ValidationError):
         derivator.derive(password, SALT)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("salt", [None, "salt must be bytes"])
 def test_unsupported_salt_types_are_rejected(derivator, salt):
-    with pytest.raises(TypeError):
+    with pytest.raises(ValidationError):
         derivator.derive(PASSWORD, salt)  # type: ignore[arg-type]
 
 
@@ -152,8 +161,7 @@ def test_fixed_argon2id_vector():
     salt = bytes(range(2, 18))
 
     assert derivator.derive(password, salt).hex() == (
-        "6619a75384cb276c10100977c96f6b0a"
-        "fe4a9f1b43cc478c39cffc330fcb4ed1"
+        "6619a75384cb276c10100977c96f6b0afe4a9f1b43cc478c39cffc330fcb4ed1"
     )
 
 
@@ -175,8 +183,19 @@ def test_invalid_argon2id_parameters_are_rejected(settings):
         "parallelism": 1,
     }
     parameters.update(settings)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError):
         KeyDerivator(**parameters, profile=KDFProfile.TEST)
+
+
+def test_non_integer_argon2id_parameter_raises_validation_error():
+    with pytest.raises(ValidationError, match="length must be an integer"):
+        KeyDerivator(
+            length=32.0,
+            memory_cost=8 * 1024,
+            time_cost=1,
+            parallelism=1,
+            profile=KDFProfile.TEST,
+        )
 
 
 @pytest.mark.parametrize(
@@ -188,7 +207,7 @@ def test_invalid_argon2id_parameters_are_rejected(settings):
     ],
 )
 def test_weak_custom_parameters_require_test_profile(settings):
-    with pytest.raises(ValueError, match="Production Argon2id"):
+    with pytest.raises(ValidationError, match="Production Argon2id"):
         KeyDerivator(**settings)
 
 
@@ -201,17 +220,21 @@ def test_weak_custom_parameters_require_test_profile(settings):
     ],
 )
 def test_excessive_production_parameters_are_rejected(settings):
-    with pytest.raises(ValueError, match="exceeds"):
+    with pytest.raises(ValidationError, match="exceeds"):
         KeyDerivator(**settings)
 
 
 def test_production_resource_limits_cannot_be_raised():
-    with pytest.raises(ValueError, match="cannot exceed the production ceiling"):
+    with pytest.raises(
+        ValidationError, match="cannot exceed the production ceiling"
+    ):
         KeyDerivator(max_memory_cost=MAX_KDF_MEMORY_COST + 1)
 
 
 def test_decryption_profile_requires_and_enforces_resource_limits():
-    with pytest.raises(ValueError, match="requires all three resource limits"):
+    with pytest.raises(
+        ValidationError, match="requires all three resource limits"
+    ):
         KeyDerivator(
             memory_cost=64 * 1024,
             time_cost=3,
@@ -219,7 +242,7 @@ def test_decryption_profile_requires_and_enforces_resource_limits():
             profile=KDFProfile.DECRYPTION,
         )
 
-    with pytest.raises(ValueError, match="exceeds"):
+    with pytest.raises(ValidationError, match="exceeds"):
         KeyDerivator(
             memory_cost=64 * 1024 + 1,
             time_cost=3,
@@ -232,7 +255,9 @@ def test_decryption_profile_requires_and_enforces_resource_limits():
 
 
 def test_decryption_profile_rejects_parameters_below_production_minimums():
-    with pytest.raises(ValueError, match="Decryption Argon2id parameters"):
+    with pytest.raises(
+        ValidationError, match="Decryption Argon2id parameters"
+    ):
         KeyDerivator(
             memory_cost=8 * 1024,
             time_cost=1,
@@ -268,7 +293,9 @@ def test_repeated_calls_do_not_reuse_derivation_state(derivator):
 
 def test_concurrent_calls_are_deterministic(derivator):
     with ThreadPoolExecutor(max_workers=4) as executor:
-        keys = list(executor.map(lambda _: derivator.derive(PASSWORD, SALT), range(4)))
+        keys = list(
+            executor.map(lambda _: derivator.derive(PASSWORD, SALT), range(4))
+        )
 
     assert keys == [keys[0]] * 4
 
@@ -294,16 +321,67 @@ def test_concurrent_derivations_are_serialized(monkeypatch, derivator):
 
     monkeypatch.setattr(key_derivator_module, "Argon2id", TrackingArgon2id)
     with ThreadPoolExecutor(max_workers=4) as executor:
-        list(executor.map(lambda _: derivator.derive(PASSWORD, SALT), range(4)))
+        list(
+            executor.map(lambda _: derivator.derive(PASSWORD, SALT), range(4))
+        )
 
     assert maximum_active == 1
 
 
-def test_derivation_is_rejected_when_admission_times_out(monkeypatch, derivator):
-    monkeypatch.setattr(key_derivator_module, "KDF_QUEUE_TIMEOUT_SECONDS", 0.01)
+def test_derivation_is_rejected_when_admission_times_out(
+    monkeypatch, derivator
+):
+    monkeypatch.setattr(
+        key_derivator_module, "KDF_QUEUE_TIMEOUT_SECONDS", 0.01
+    )
     assert key_derivator_module._KDF_SEMAPHORE.acquire(blocking=False)
     try:
         with pytest.raises(KDFBusyError, match="resource admission timed out"):
             derivator.derive(PASSWORD, SALT)
     finally:
         key_derivator_module._KDF_SEMAPHORE.release()
+
+
+def test_waiting_derivation_starts_after_semaphore_release(
+    monkeypatch, derivator
+):
+    monkeypatch.setattr(key_derivator_module, "KDF_QUEUE_TIMEOUT_SECONDS", 1.0)
+    release = threading.Event()
+
+    class BlockingArgon2id:
+        def __init__(self, **kwargs):
+            pass
+
+        def derive(self, password):
+            assert release.wait(timeout=1)
+            return b"released"
+
+    monkeypatch.setattr(key_derivator_module, "Argon2id", BlockingArgon2id)
+    assert key_derivator_module._KDF_SEMAPHORE.acquire(blocking=False)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(derivator.derive, PASSWORD, SALT)
+        time.sleep(0.02)
+        assert not future.done()
+        key_derivator_module._KDF_SEMAPHORE.release()
+        release.set()
+        assert future.result(timeout=2) == b"released"
+
+
+def test_semaphore_is_released_after_derivation_failure(
+    monkeypatch, derivator
+):
+    class FailingArgon2id:
+        def __init__(self, **kwargs):
+            pass
+
+        def derive(self, password):
+            raise RuntimeError("failure")
+
+    monkeypatch.setattr(key_derivator_module, "Argon2id", FailingArgon2id)
+
+    with pytest.raises(ValidationError):
+        derivator.derive(PASSWORD, SALT)
+
+    assert key_derivator_module._KDF_SEMAPHORE.acquire(blocking=False)
+    key_derivator_module._KDF_SEMAPHORE.release()
