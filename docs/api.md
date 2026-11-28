@@ -74,3 +74,29 @@ of the documented internal behavior.
         - _decrypted_output_path
         - encrypt_file
         - decrypt_file
+
+## File management exceptions
+
+::: file_management.exceptions
+    options:
+      members:
+        - FileManagementError
+        - InvalidOutputNameError
+        - InvalidAttemptError
+        - AtomicOutputStateError
+        - OutputCreationError
+        - OutputPublicationError
+
+## Output naming
+
+::: file_management.naming
+    options:
+      members:
+        - build_output_path
+
+## Atomic output
+
+::: file_management.atomic_output
+    options:
+      members:
+        - AtomicOutput
