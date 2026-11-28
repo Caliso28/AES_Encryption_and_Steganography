@@ -18,7 +18,14 @@ def main() -> int:
     if action == "install":
         command = [sys.executable, "-m", "pip", "install", "-e", ".[dev]"]
     else:
-        command = [sys.executable, "-m", "pip", "uninstall", "-y", PROJECT_NAME]
+        command = [
+            sys.executable,
+            "-m",
+            "pip",
+            "uninstall",
+            "-y",
+            PROJECT_NAME,
+        ]
 
     return subprocess.run(command, cwd=PROJECT_ROOT, check=False).returncode
 

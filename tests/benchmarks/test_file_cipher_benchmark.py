@@ -6,7 +6,7 @@ from config import Crypto
 from crypto.file_cipher import encrypt_file
 
 
-PASSWORD = "mot de passe de benchmark"
+PASSWORD = "benchmark passphrase"
 
 
 @pytest.mark.benchmark
@@ -21,7 +21,7 @@ def test_encrypt_file_benchmark(benchmark, tmp_path, file_size):
     config = Crypto()
 
     def encrypt():
-        return encrypt_file(source, PASSWORD, tmp_path, config)
+        return encrypt_file(source, PASSWORD, None, tmp_path, config)
 
     benchmark.pedantic(encrypt, rounds=3, iterations=1)
 

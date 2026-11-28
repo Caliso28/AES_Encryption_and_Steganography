@@ -1,4 +1,7 @@
-"""Opt-in key derivation benchmarks: pytest -o addopts= -m benchmark tests/benchmarks."""
+"""Opt-in key derivation benchmarks.
+
+Run with ``pytest -o addopts= -m benchmark tests/benchmarks``.
+"""
 
 import pytest
 
@@ -6,8 +9,8 @@ from config import KDFProfile
 from crypto.key_derivator import KeyDerivator
 
 
-PASSWORD = b"mot de passe de benchmark"
-SALT = b"salt de benchmark"
+PASSWORD = b"benchmark passphrase"
+SALT = b"benchmark salt"
 
 
 @pytest.mark.benchmark

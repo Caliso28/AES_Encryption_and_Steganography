@@ -51,7 +51,8 @@ print(f"Decrypted file: {decrypted_path}")
 Files are written beside the source by default. The optional `dest_path`
 argument is an existing **directory**, not an output filename. Existing files
 are preserved; a numbered name is chosen if the expected output name already
-exists.
+exists. Numbering uses parentheses before the extension, for example
+`document_encrypted(1).pdf`.
 
 To configure a default output directory for both file encryption and
 decryption, change the `files` setting in `src/config.py`. Its default is
@@ -61,6 +62,18 @@ source. Set its `dest_path` field to an existing directory:
 ```python
 files.dest_path = Path.home() / "Encrypted"
 ```
+
+To choose a default output filename stem for both operations, set
+`files.output_name` to a name without an extension:
+
+```python
+files.output_name = "archive"
+```
+
+For example, encrypting `document.pdf` produces `archive.pdf`. An explicit
+`name_output` argument passed to `encrypt_file` or `decrypt_file` takes priority
+over `files.output_name`. If neither is set, the automatic `_encrypted` and
+`_decrypted` suffixes are preserved.
 
 The `Files` settings are mutable, so this changes the existing `files` object;
 you do not need to create a replacement. Since `Path` is already imported in

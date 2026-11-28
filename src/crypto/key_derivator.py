@@ -10,25 +10,31 @@ from config import (
     MAX_KDF_PARALLELISM,
     MAX_KDF_TIME_COST,
 )
-from .exceptions import KDFBusyError
+from .exceptions import KDFBusyError, ValidationError
 
 
 _KDF_SEMAPHORE = BoundedSemaphore(MAX_CONCURRENT_KDFS)
 
+
 class KeyDerivator:
-    """Derive fixed-length keys from a password and salt using Argon2id."""
+    """Derive fixed-length keys from passwords with Argon2id.
+
+    Instances validate their Argon2id work factors and, when required by the
+    security profile, the accepted resource ceilings. A process-wide semaphore
+    limits concurrent native key derivation operations.
+    """
 
     def __init__(
-            self,
-            length : int = 32,
-            memory_cost : int = 65536,
-            time_cost : int = 3,
-            parallelism : int = 4,
-            profile: KDFProfile = KDFProfile.PRODUCTION,
-            max_memory_cost: int | None = None,
-            max_time_cost: int | None = None,
-            max_parallelism: int | None = None,
-    ) :
+        self,
+        length: int = 32,
+        memory_cost: int = 65536,
+        time_cost: int = 3,
+        parallelism: int = 4,
+        profile: KDFProfile = KDFProfile.PRODUCTION,
+        max_memory_cost: int | None = None,
+        max_time_cost: int | None = None,
+        max_parallelism: int | None = None,
+    ):
         """Configure the output length and Argon2id work factors.
 
         Args:
@@ -45,13 +51,15 @@ class KeyDerivator:
             max_parallelism: Optional maximum number of lanes.
 
         Raises:
-            TypeError: If a numeric parameter is not an integer.
-            ValueError: If a parameter is outside its profile's permitted range.
+            ValidationError: If a parameter is outside its profile's
+                permitted range.
         """
         try:
             profile = KDFProfile(profile)
         except (TypeError, ValueError) as error:
-            raise ValueError(f"Unknown Argon2id security profile: {profile!r}.") from error
+            raise ValidationError(
+                f"Unknown Argon2id security profile: {profile!r}."
+            ) from error
 
         for name, value in (
             ("length", length),
@@ -60,26 +68,28 @@ class KeyDerivator:
             ("parallelism", parallelism),
         ):
             if isinstance(value, bool) or not isinstance(value, int):
-                raise TypeError(f"{name} must be an integer.")
+                raise ValidationError(f"{name} must be an integer.")
             if value <= 0:
-                raise ValueError(f"{name} must be positive.")
+                raise ValidationError(f"{name} must be positive.")
 
         if length < 4:
-            raise ValueError("length must be at least 4 bytes.")
+            raise ValidationError("length must be at least 4 bytes.")
         if memory_cost < 8 * parallelism:
-            raise ValueError("memory_cost must be at least 8 KiB per lane.")
+            raise ValidationError(
+                "memory_cost must be at least 8 KiB per lane."
+            )
 
         if profile is KDFProfile.PRODUCTION and (
             memory_cost < 64 * 1024 or time_cost < 3 or parallelism < 4
         ):
-            raise ValueError(
+            raise ValidationError(
                 "Production Argon2id parameters must use at least "
                 "64 MiB, 3 iterations, and 4 lanes."
             )
         if profile is KDFProfile.DECRYPTION and (
             memory_cost < 64 * 1024 or time_cost < 3 or parallelism < 4
         ):
-            raise ValueError(
+            raise ValidationError(
                 "Decryption Argon2id parameters must use at least "
                 "64 MiB, 3 iterations, and 4 lanes."
             )
@@ -94,16 +104,26 @@ class KeyDerivator:
                 if limit is not None and (
                     isinstance(limit, bool) or not isinstance(limit, int)
                 ):
-                    raise TypeError(f"{name} must be an integer.")
+                    raise ValidationError(f"{name} must be an integer.")
                 if limit is not None and limit > production_limit:
-                    raise ValueError(
+                    raise ValidationError(
                         f"{name} cannot exceed the production ceiling "
                         f"of {production_limit}."
                     )
 
-            max_memory_cost = MAX_KDF_MEMORY_COST if max_memory_cost is None else max_memory_cost
-            max_time_cost = MAX_KDF_TIME_COST if max_time_cost is None else max_time_cost
-            max_parallelism = MAX_KDF_PARALLELISM if max_parallelism is None else max_parallelism
+            max_memory_cost = (
+                MAX_KDF_MEMORY_COST
+                if max_memory_cost is None
+                else max_memory_cost
+            )
+            max_time_cost = (
+                MAX_KDF_TIME_COST if max_time_cost is None else max_time_cost
+            )
+            max_parallelism = (
+                MAX_KDF_PARALLELISM
+                if max_parallelism is None
+                else max_parallelism
+            )
 
         limits = {
             "max_memory_cost": (max_memory_cost, memory_cost),
@@ -113,16 +133,20 @@ class KeyDerivator:
         for name, (limit, value) in limits.items():
             if limit is not None:
                 if isinstance(limit, bool) or not isinstance(limit, int):
-                    raise TypeError(f"{name} must be an integer.")
+                    raise ValidationError(f"{name} must be an integer.")
                 if limit <= 0:
-                    raise ValueError(f"{name} must be positive.")
+                    raise ValidationError(f"{name} must be positive.")
                 if value > limit:
-                    raise ValueError(f"{name.removeprefix('max_')} exceeds {name}.")
+                    raise ValidationError(
+                        f"{name.removeprefix('max_')} exceeds {name}."
+                    )
 
         if profile is KDFProfile.DECRYPTION and any(
             limit is None for limit, _ in limits.values()
         ):
-            raise ValueError("The decryption profile requires all three resource limits.")
+            raise ValidationError(
+                "The decryption profile requires all three resource limits."
+            )
 
         self.length = length
         self.memory_cost = memory_cost
@@ -143,26 +167,40 @@ class KeyDerivator:
             A byte string of ``length`` bytes.
 
         Raises:
-            TypeError: If ``password`` or ``salt`` is not bytes, or is not
-                accepted by the underlying Argon2id implementation.
-            ValueError: If Argon2id rejects the configured parameters.
+            ValidationError: If ``password`` or ``salt`` is not accepted by
+                the underlying Argon2id implementation.
+            KDFBusyError: If the process-wide key-derivation semaphore is
+                unavailable within the configured queue timeout.
         """
         if not isinstance(password, bytes):
-            raise TypeError("password must be bytes already prepared by the caller.")
-        # Passwords have less entropy than random keys, so a memory-hard KDF
-        # makes offline guessing more expensive; the salt prevents key reuse.
-        kdf = Argon2id(
-            salt = salt,
-            length = self.length,
-            iterations = self.time_cost,
-            lanes = self.parallelism,
-            memory_cost = self.memory_cost
-        )
+            raise ValidationError(
+                "Password must be bytes prepared by the caller."
+            )
+        # The semaphore bounds process-wide memory use: native Argon2id
+        # allocates
+        # memory synchronously and cannot be interrupted safely after starting.
+        try:
+            kdf = Argon2id(
+                salt=salt,
+                length=self.length,
+                iterations=self.time_cost,
+                lanes=self.parallelism,
+                memory_cost=self.memory_cost,
+            )
+        except Exception as error:
+            raise ValidationError(
+                "Argon2id parameters or salt are invalid."
+            ) from error
         if not _KDF_SEMAPHORE.acquire(timeout=KDF_QUEUE_TIMEOUT_SECONDS):
             raise KDFBusyError(
                 "Key derivation is busy; resource admission timed out."
             )
         try:
-            return kdf.derive(password)
+            try:
+                return kdf.derive(password)
+            except Exception as error:
+                raise ValidationError(
+                    "Argon2id key derivation failed."
+                ) from error
         finally:
             _KDF_SEMAPHORE.release()
