@@ -3,7 +3,6 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from mkdocs.plugins import event_priority
 
-
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site"
 

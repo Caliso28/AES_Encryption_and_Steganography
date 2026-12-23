@@ -1,13 +1,16 @@
 """Project-wide settings grouped by feature."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Final
 
+from shared_exceptions import ValidationError
 
 TAG_SIZE: Final[int] = 16
 SALT_SIZE: Final[int] = 16
+AES_KEY_SIZE: Final[int] = 32
+AES_GCM_NONCE_SIZE: Final[int] = 12
 NONCE_BASE_SIZE: Final[int] = 4
 MAX_KDF_MEMORY_COST: Final[int] = 256 * 1024
 MAX_KDF_TIME_COST: Final[int] = 5
@@ -23,6 +26,42 @@ class KDFProfile(str, Enum):
     PRODUCTION = "production"
     TEST = "test"
     DECRYPTION = "decryption"
+
+
+@dataclass(frozen=True, init=False)
+class KeyFileConfig:
+    """Configuration for the default key-file path.
+
+    This class only stores validated settings. Paths are not resolved and are
+    not checked against the filesystem. Set ``enabled=True`` and provide
+    ``path``, then pass this config through a ``Crypto`` instance to the file
+    APIs or ``EncryptionOrchestrator`` to load this key file by default.
+    Direct stream APIs require an explicit :class:`authentification.KeyFile`.
+    Loading, creating, or reading a key file remains the responsibility of
+    :class:`authentification.KeyFile`.
+    """
+
+    enabled: bool
+    path: Path | None
+
+    def __init__(
+        self,
+        enabled: bool = False,
+        path: str | Path | None = None,
+    ) -> None:
+        if type(enabled) is not bool:
+            raise ValidationError("enabled must be a bool.")
+        if path is not None and not isinstance(path, (str, Path)):
+            raise ValidationError("path must be a str, Path, or None.")
+        if isinstance(path, str) and not path.strip():
+            raise ValidationError("path must not be empty or whitespace.")
+        if enabled and path is None:
+            raise ValidationError("path is required when enabled is True.")
+
+        object.__setattr__(self, "enabled", enabled)
+        object.__setattr__(
+            self, "path", Path(path) if isinstance(path, str) else path
+        )
 
 
 @dataclass(frozen=True)
@@ -49,6 +88,7 @@ class Crypto:
         MAX_CHUNK_SIZE: Maximum plaintext chunk size accepted from a header,
             which may be lowered but not raised above
             ``ABSOLUTE_MAX_CHUNK_SIZE``.
+        KEY_FILE_CONFIG: Default key-file configuration.
     """
 
     MAGIC_BYTES: bytes = b"CRP1"
@@ -67,6 +107,7 @@ class Crypto:
     MAX_MEMORY_COST: int = MAX_KDF_MEMORY_COST
     MAX_PARALLELISM: int = MAX_KDF_PARALLELISM
     MAX_CHUNK_SIZE: int = ABSOLUTE_MAX_CHUNK_SIZE
+    KEY_FILE_CONFIG: KeyFileConfig = field(default_factory=KeyFileConfig)
 
 
 @dataclass(frozen=True)

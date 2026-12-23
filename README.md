@@ -13,6 +13,7 @@ files, implemented with Argon2id and AES-GCM.
 - Encrypts and authenticates data with AES-GCM.
 - Provides separate APIs for in-memory bytes, chunked streams, and files.
 - Authenticates stream records and detects tampering and truncation.
+- Supports an optional 32-byte key file in every encryption API.
 - Stages file output and publishes it only after the operation succeeds,
   without overwriting existing files.
 
@@ -60,6 +61,10 @@ decryption, change the `files` setting in `src/config.py`. Its default is
 source. Set its `dest_path` field to an existing directory:
 
 ```python
+from pathlib import Path
+
+from config import files
+
 files.dest_path = Path.home() / "Encrypted"
 ```
 
@@ -76,8 +81,8 @@ over `files.output_name`. If neither is set, the automatic `_encrypted` and
 `_decrypted` suffixes are preserved.
 
 The `Files` settings are mutable, so this changes the existing `files` object;
-you do not need to create a replacement. Since `Path` is already imported in
-`config.py`, no additional import is needed there.
+you do not need to create a replacement. `Path` is imported here to build the
+destination path.
 
 The configured directory must already exist. An explicit `dest_path` passed to
 `encrypt_file` or `decrypt_file` takes precedence for that call.
@@ -86,10 +91,12 @@ The configured directory must already exist. An explicit `dest_path` passed to
 
 ```python
 from crypto.aes_cipher import AESCipher
+from crypto.encryption_key_derivator import EncryptionKeyDerivator
 from crypto.encryption_orchestrator import EncryptionOrchestrator
-from crypto.key_derivator import KeyDerivator
+from crypto.password_derivator import PasswordDerivator
 
-crypto = EncryptionOrchestrator(KeyDerivator(), AESCipher())
+key_derivator = EncryptionKeyDerivator(PasswordDerivator())
+crypto = EncryptionOrchestrator(key_derivator, AESCipher())
 encrypted = crypto.encrypt("a strong passphrase", b"small payload")
 plaintext = crypto.decrypt("a strong passphrase", encrypted)
 ```
@@ -122,25 +129,73 @@ plaintext = b"".join(
 For large inputs, write each yielded chunk to a destination instead of joining
 the chunks in memory. The caller owns the input streams. Consume the entire
 decryption iterator so that final authentication and truncation checks run.
+These direct stream functions do not resolve key-file paths or load a
+configured key file; pass an open `KeyFile` explicitly when one is required.
+
+### Use a key file
+
+```python
+from authentification import KeyFile
+from crypto.file_cipher import decrypt_file, encrypt_file
+
+key_file = KeyFile.generate("secret.key")
+
+encrypted = encrypt_file("report.pdf", "a strong passphrase", key_file=key_file)
+decrypted = decrypt_file(encrypted, "a strong passphrase", key_file=key_file)
+
+key_file.close()
+```
+
+`KeyFile.generate()` creates exactly 32 cryptographically random bytes and
+publishes the file without replacing an existing destination.
+`KeyFile.load()` opens an existing key file as an immutable in-memory secret.
+An open object can be reused explicitly across operations, but callers remain
+responsible for closing it.
+
+To configure a default key file for file operations, pass a `Crypto` instance
+with its own `KEY_FILE_CONFIG`:
+
+```python
+from config import Crypto, KeyFileConfig
+
+key_config = Crypto(
+    KEY_FILE_CONFIG=KeyFileConfig(enabled=True, path="secret.key")
+)
+encrypted = encrypt_file("report.pdf", "a strong passphrase", config=key_config)
+decrypted = decrypt_file(encrypted, "a strong passphrase", config=key_config)
+```
+
+For `EncryptionOrchestrator`, pass that instance as the `config` constructor
+argument. The orchestrator and file APIs load the configured key file when the
+`key_file` argument is omitted. Pass `key_file=None` to explicitly disable the
+configured key file for an operation. Decryption reads the authenticated
+metadata or stream header and loads the configured key file only when the
+encrypted data requires one.
 
 ## Security notes
 
-- Use a strong, unique passphrase and keep it secret. This package does not
-  store or manage passwords or encryption keys.
+- Use a strong, unique passphrase and keep it secret.
+- Generated key files contain one 32-byte secret. On POSIX, temporary files use
+  restrictive permissions. On Windows, the protected owner-and-LocalSystem
+  DACL is supplied in `SECURITY_ATTRIBUTES` when the temporary file is created,
+  so the file never receives inherited directory permissions.
+  Close key-file objects after use; `close()` drops their Python reference but
+  cannot guarantee physical memory erasure.
 - Each encryption uses a fresh cryptographically secure 128-bit salt and
   96-bit nonce. The in-memory orchestrator keeps no persistent key or nonce
   history; uniqueness relies on this random generation.
 - The stream and file format authenticates each record. Do not treat a
   decryption as successful until the full stream has been consumed.
-- This library does not provide steganography, key management, or a command-line
-  encryption interface.
+- This library does not provide steganography or a command-line encryption
+  interface. Its key-file support stores and combines a single 32-byte secret;
+  it does not provide password vaults or hardware-backed key management.
 
 ## Development
 
 Run the correctness tests from the repository root:
 
 ```console
-pytest tests/test_crypto
+pytest tests
 ```
 
 Performance benchmarks are opt-in:

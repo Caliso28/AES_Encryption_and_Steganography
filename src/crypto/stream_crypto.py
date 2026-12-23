@@ -1,31 +1,39 @@
 """Authenticated, chunked encryption and decryption for binary streams."""
 
-import struct
 import secrets
-from typing import BinaryIO, Iterator, Union
+import struct
+from collections.abc import Iterator
+from typing import BinaryIO
+
+from authentification.exceptions import AuthenticationError
+from authentification.key_file import KeyFile
 from config import (
     ABSOLUTE_MAX_CHUNK_SIZE,
-    Crypto,
-    KDFProfile,
+    MAX_KDF_MEMORY_COST,
+    MAX_KDF_PARALLELISM,
+    MAX_KDF_TIME_COST,
     NONCE_BASE_SIZE,
     SALT_SIZE,
     TAG_SIZE,
+    Crypto,
+    KDFProfile,
 )
+
 from .aes_cipher import AESCipher
-from .key_derivator import KeyDerivator
+from .encryption_key_derivator import EncryptionKeyDerivator
 from .exceptions import (
-    ValidationError,
+    CryptoError,
+    CryptoFileError,
     HeaderError,
-    UnsupportedVersionError,
     IntegrityError,
     TruncatedStreamError,
-    CryptoFileError,
-    CryptoError,
+    UnsupportedVersionError,
+    ValidationError,
 )
+from .password_derivator import PasswordDerivator
 from .password_utils import prepare_password
-from config import MAX_KDF_MEMORY_COST, MAX_KDF_PARALLELISM, MAX_KDF_TIME_COST
 
-_HEADER_STRUCT = struct.Struct(f">4s{SALT_SIZE}sIIII{NONCE_BASE_SIZE}s")
+_HEADER_STRUCT = struct.Struct(f">4sB{SALT_SIZE}sIIII{NONCE_BASE_SIZE}s")
 _NONCE_STRUCT = struct.Struct(f">{NONCE_BASE_SIZE}sQ")
 _RECORD_METADATA_STRUCT = struct.Struct(">QBI")
 _FORMAT_MAGIC = b"CRP1"
@@ -64,10 +72,16 @@ def _read_up_to(stream: BinaryIO, size: int) -> bytes:
     Raises:
         ValidationError: If the stream returns a non-byte value or more bytes
             than requested.
+        CryptoFileError: If reading from the stream fails.
     """
     data = bytearray()
     while len(data) < size:
-        chunk = stream.read(size - len(data))
+        try:
+            chunk = stream.read(size - len(data))
+        except OSError as e:
+            raise CryptoFileError(
+                "I/O error while reading the stream."
+            ) from e
         if not isinstance(chunk, (bytes, bytearray, memoryview)):
             raise ValidationError("The stream must return bytes.")
         if not chunk:
@@ -82,8 +96,10 @@ def _read_up_to(stream: BinaryIO, size: int) -> bytes:
 
 def encrypt_stream(
     src_stream: BinaryIO,
-    password: Union[str, bytes],
-    config: Crypto = Crypto(),
+    password: str | bytes,
+    config: Crypto | None = None,
+    *,
+    key_file: KeyFile | None = None,
 ) -> Iterator[bytes]:
     """Yield a header and authenticated ciphertext records for a binary stream.
 
@@ -97,6 +113,7 @@ def encrypt_stream(
         password: A string normalized to NFC and encoded as UTF-8, or raw
             password bytes.
         config: Chunk size and Argon2id encryption settings.
+        key_file: Optional open key-file object used in final key derivation.
 
     Yields:
         The binary format header first, followed by ciphertext records (each
@@ -113,8 +130,12 @@ def encrypt_stream(
 
     if not isinstance(password, (str, bytes)):
         raise ValidationError("The password must be a string or bytes.")
+    if config is None:
+        config = Crypto()
     if config.MAGIC_BYTES != _FORMAT_MAGIC:
         raise UnsupportedVersionError("Unsupported version or magic ID.")
+    if key_file is not None and not isinstance(key_file, KeyFile):
+        raise ValidationError("key_file must be a KeyFile object.")
     pwd_bytes = _password_bytes(password)
     if not pwd_bytes:
         raise ValidationError("The password must not be empty.")
@@ -126,77 +147,76 @@ def encrypt_stream(
         or config.CHUNK_SIZE > config.MAX_CHUNK_SIZE
     ):
         raise ValidationError("Invalid chunk size in the configuration.")
-    try:
-        salt = secrets.token_bytes(SALT_SIZE)
-        nonce_base = secrets.token_bytes(NONCE_BASE_SIZE)
+    salt = secrets.token_bytes(SALT_SIZE)
+    nonce_base = secrets.token_bytes(NONCE_BASE_SIZE)
 
-        derivator = KeyDerivator(
-            length=32,
-            memory_cost=config.MEMORY_COST,
-            time_cost=config.TIME_COST,
-            parallelism=config.PARALLELISM,
-            profile=config.KDF_PROFILE,
+    derivator = PasswordDerivator(
+        length=32,
+        memory_cost=config.MEMORY_COST,
+        time_cost=config.TIME_COST,
+        parallelism=config.PARALLELISM,
+        profile=config.KDF_PROFILE,
+    )
+    encryption_key_derivator = EncryptionKeyDerivator(
+        password_derivator=derivator
+    )
+    key = encryption_key_derivator.derive(
+        pwd_bytes,
+        salt,
+        key_file=key_file,
+        password_derivator=derivator,
+    )
+
+    header = _HEADER_STRUCT.pack(
+        config.MAGIC_BYTES,
+        1 if key_file is not None else 0,
+        salt,
+        config.TIME_COST,
+        config.MEMORY_COST,
+        config.PARALLELISM,
+        config.CHUNK_SIZE,
+        nonce_base,
+    )
+    yield header
+
+    cipher = AESCipher()
+    counter = 0
+    chunk = _read_up_to(src_stream, config.CHUNK_SIZE)
+    is_last_block = False
+
+    while not is_last_block:
+        next_chunk = _read_up_to(src_stream, config.CHUNK_SIZE)
+        if not next_chunk:
+            is_last_block = True
+            end_flag = 0x01
+        else:
+            end_flag = 0x00
+
+        # A random per-stream prefix plus a counter guarantees distinct
+        # nonces within the stream without generating randomness per chunk.
+        nonce = _NONCE_STRUCT.pack(nonce_base, counter)
+        aad = _record_aad(
+            header,
+            counter,
+            end_flag,
+            len(chunk),
         )
-        key = derivator.derive(pwd_bytes, salt)
 
-        header = _HEADER_STRUCT.pack(
-            config.MAGIC_BYTES,
-            salt,
-            config.TIME_COST,
-            config.MEMORY_COST,
-            config.PARALLELISM,
-            config.CHUNK_SIZE,
-            nonce_base,
+        encrypted_chunk = cipher.encrypt(
+            key, nonce, chunk, associated_data=aad
         )
-        yield header
+        yield encrypted_chunk
 
-        cipher = AESCipher()
-        counter = 0
-        chunk = _read_up_to(src_stream, config.CHUNK_SIZE)
-        is_last_block = False
-
-        while not is_last_block:
-            next_chunk = _read_up_to(src_stream, config.CHUNK_SIZE)
-            if not next_chunk:
-                is_last_block = True
-                end_flag = 0x01
-            else:
-                end_flag = 0x00
-
-            # A random per-stream prefix plus a counter guarantees distinct
-            # nonces within the stream without generating randomness per chunk.
-            nonce = _NONCE_STRUCT.pack(nonce_base, counter)
-            aad = _record_aad(
-                header,
-                counter,
-                end_flag,
-                len(chunk),
-            )
-
-            encrypted_chunk = cipher.encrypt(
-                key, nonce, chunk, associated_data=aad
-            )
-            yield encrypted_chunk
-
-            chunk = next_chunk
-            counter += 1
-
-    except (OSError, IOError) as e:
-        raise CryptoFileError(
-            "I/O error while reading the source stream."
-        ) from e
-    except Exception as e:
-        if isinstance(e, CryptoError):
-            raise
-        raise ValidationError(
-            f"Unexpected error during encryption: {e}"
-        ) from e
+        chunk = next_chunk
+        counter += 1
 
 
 def decrypt_stream(
     src_stream: BinaryIO,
-    password: Union[str, bytes],
-    default_config: Crypto = Crypto(),
+    password: str | bytes,
+    default_config: Crypto | None = None,
+    *,
+    key_file: KeyFile | None = None,
 ) -> Iterator[bytes]:
     """Authenticate and yield plaintext records from an encrypted stream.
 
@@ -211,14 +231,18 @@ def decrypt_stream(
             password bytes.
         default_config: Format identifier and upper resource limits accepted
             from the stream header.
+        key_file: Optional open key-file object required when the header
+            indicates that a key file was used for encryption.
 
     Yields:
         Authenticated plaintext chunks in their original order.
 
     Raises:
+        CryptoError: If a cryptographic operation fails.
         ValidationError: If the stream, password, or configuration is invalid.
         HeaderError: If the header is malformed or uses disallowed parameters.
         UnsupportedVersionError: If the stream's magic/version is unsupported.
+        AuthenticationError: If the supplied key file is in an invalid state.
         IntegrityError: If a record fails authentication.
         TruncatedStreamError: If the stream ends before a valid final record.
         CryptoFileError: If reading the encrypted stream fails.
@@ -233,6 +257,10 @@ def decrypt_stream(
     ):
         raise ValidationError("The password cannot be encoded in UTF-8.")
 
+    if default_config is None:
+        default_config = Crypto()
+    if not isinstance(default_config, Crypto):
+        raise ValidationError("default_config must be a Crypto object.")
     if (
         default_config.MAX_CHUNK_SIZE <= 0
         or default_config.MAX_CHUNK_SIZE > ABSOLUTE_MAX_CHUNK_SIZE
@@ -249,6 +277,7 @@ def decrypt_stream(
 
         (
             magic,
+            requires_key_file,
             salt,
             time_cost,
             memory_cost,
@@ -259,6 +288,19 @@ def decrypt_stream(
 
         if magic != _FORMAT_MAGIC:
             raise UnsupportedVersionError("Unsupported version or magic ID.")
+        if requires_key_file not in (0, 1):
+            raise HeaderError("Invalid requires_key_file value in header.")
+        if key_file is not None and not isinstance(key_file, KeyFile):
+            raise ValidationError("key_file must be a KeyFile object.")
+        if requires_key_file == 0 and key_file is not None:
+            raise ValidationError(
+                "A key file is not allowed when the header does not require "
+                "one."
+            )
+        if requires_key_file == 1 and key_file is None:
+            raise ValidationError(
+                "A key file is required by the stream header."
+            )
         pwd_bytes = _password_bytes(password)
         if not pwd_bytes:
             raise ValidationError("The password must not be empty.")
@@ -292,7 +334,7 @@ def decrypt_stream(
         ):
             raise HeaderError("Chunk size in the header is invalid.")
 
-        derivator = KeyDerivator(
+        derivator = PasswordDerivator(
             length=32,
             memory_cost=memory_cost,
             time_cost=time_cost,
@@ -306,7 +348,15 @@ def decrypt_stream(
                 default_config.MAX_PARALLELISM, MAX_KDF_PARALLELISM
             ),
         )
-        key = derivator.derive(pwd_bytes, salt)
+        key_derivator = EncryptionKeyDerivator(
+            password_derivator=derivator
+        )
+        key = key_derivator.derive(
+            pwd_bytes,
+            salt,
+            key_file=key_file,
+            password_derivator=derivator,
+        )
 
         cipher = AESCipher()
         counter = 0
@@ -346,15 +396,9 @@ def decrypt_stream(
             nonce = _NONCE_STRUCT.pack(nonce_base, counter)
             aad = _record_aad(header, counter, end_flag, n)
 
-            try:
-                plaintext = cipher.decrypt(
-                    key, nonce, full_ciphertext, associated_data=aad
-                )
-            except Exception as e:
-                raise IntegrityError(
-                    "GCM authentication failed: corrupted data or "
-                    "incorrect password."
-                ) from e
+            plaintext = cipher.decrypt(
+                key, nonce, full_ciphertext, associated_data=aad
+            )
 
             if is_last_block:
                 final_block_verified = True
@@ -369,13 +413,7 @@ def decrypt_stream(
                 "The stream was interrupted before reaching the end marker."
             )
 
-    except (OSError, IOError) as e:
-        raise CryptoFileError(
-            "I/O error while reading the encrypted stream."
-        ) from e
     except CryptoError:
         raise
-    except Exception as e:
-        raise ValidationError(
-            f"Unexpected error during decryption: {e}"
-        ) from e
+    except AuthenticationError:
+        raise

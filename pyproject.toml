@@ -7,6 +7,7 @@ name = "chiffrement-aes-et-steganographie"
 version = "0.1.0"
 requires-python = ">=3.10"
 description = "Password-based authenticated encryption for bytes, streams, and files."
+readme = "README.md"
 dependencies = [
     "cryptography>=44.0",
 ]
@@ -25,13 +26,14 @@ dev = [
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["config"]
+py-modules = ["config", "shared_exceptions"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+testpaths = ["tests"]
 addopts = '-m "not benchmark"'
 markers = [
     "benchmark: opt-in performance benchmark tests",

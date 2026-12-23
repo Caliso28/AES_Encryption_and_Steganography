@@ -10,7 +10,6 @@ import pytest
 from config import Crypto, KDFProfile
 from crypto.stream_crypto import decrypt_stream, encrypt_stream
 
-
 PASSWORD = "benchmark passphrase"
 
 

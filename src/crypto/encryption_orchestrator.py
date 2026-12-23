@@ -3,29 +3,123 @@
 import base64
 import binascii
 import json
+import os
 import secrets
+from typing import Protocol, cast, overload, runtime_checkable
+
+from authentification.exceptions import AuthenticationError
+from authentification.key_file import KeyFile
 from config import (
-    KDFProfile,
+    AES_GCM_NONCE_SIZE,
+    AES_KEY_SIZE,
     MAX_KDF_MEMORY_COST,
     MAX_KDF_PARALLELISM,
     MAX_KDF_TIME_COST,
+    Crypto,
+    KDFProfile,
+    KeyFileConfig,
+    SALT_SIZE,
 )
+
 from .aes_cipher import AESCipher
-from .key_derivator import KeyDerivator
+from .encryption_key_derivator import EncryptionKeyDerivator
 from .exceptions import (
     CryptoError,
     IntegrityError,
     UnsupportedVersionError,
     ValidationError,
 )
+from .password_derivator import PasswordDerivator
 from .password_utils import prepare_password
-
 
 _FORMAT_VERSION = 1
 _ALGORITHM = "AES-GCM"
 _KDF_ALGORITHM = "Argon2id"
 _PASSWORD_ENCODING = "UTF-8"
 _PASSWORD_NORMALIZATION = "NFC"
+
+
+@runtime_checkable
+class _PasswordDerivatorLike(Protocol):
+    @property
+    def length(self) -> int: ...
+
+    @property
+    def memory_cost(self) -> int: ...
+
+    @property
+    def time_cost(self) -> int: ...
+
+    @property
+    def parallelism(self) -> int: ...
+
+    @property
+    def profile(self) -> KDFProfile: ...
+
+    def derive(self, password: bytes, salt: bytes) -> bytes: ...
+
+
+def _validate_password_derivator(
+    derivator: object,
+) -> _PasswordDerivatorLike:
+    if not isinstance(derivator, _PasswordDerivatorLike):
+        raise ValidationError(
+            "The password derivator must provide metadata properties "
+            "and derive()."
+        )
+    if not callable(derivator.derive):
+        raise ValidationError(
+            "The password derivator must provide callable derive()."
+        )
+
+    parameters = {
+        "length": derivator.length,
+        "memory_cost": derivator.memory_cost,
+        "time_cost": derivator.time_cost,
+        "parallelism": derivator.parallelism,
+    }
+    profile = derivator.profile
+    if any(
+        isinstance(value, bool) or not isinstance(value, int) or value <= 0
+        for value in parameters.values()
+    ):
+        raise ValidationError(
+            "The password derivator must provide positive integer "
+            "Argon2id parameters."
+        )
+    if parameters["length"] != AES_KEY_SIZE:
+        raise ValidationError(
+            f"The password derivator must produce exactly {AES_KEY_SIZE}-byte keys."
+        )
+    if not isinstance(profile, KDFProfile):
+        raise ValidationError(
+            "The password derivator must provide a valid KDF profile."
+        )
+    if (
+        parameters["memory_cost"] > MAX_KDF_MEMORY_COST
+        or parameters["time_cost"] > MAX_KDF_TIME_COST
+        or parameters["parallelism"] > MAX_KDF_PARALLELISM
+        or parameters["memory_cost"] < 8 * parameters["parallelism"]
+    ):
+        raise ValidationError(
+            "The password derivator parameters exceed permitted limits."
+        )
+    if profile is not KDFProfile.TEST and (
+        parameters["memory_cost"] < 64 * 1024
+        or parameters["time_cost"] < 3
+        or parameters["parallelism"] < 4
+    ):
+        raise ValidationError(
+            "The password derivator parameters are below the production minimums."
+        )
+    return derivator
+
+
+class _KeyFileUnset:
+    pass
+
+
+_KEY_FILE_UNSET = _KeyFileUnset()
 _DATA_FIELDS = ("salt", "nonce", "ciphertext")
 _VERSIONED_FIELDS = (
     "version",
@@ -33,6 +127,7 @@ _VERSIONED_FIELDS = (
     "kdf",
     "password_encoding",
     "password_normalization",
+    "requires_key_file",
     *_DATA_FIELDS,
 )
 
@@ -42,20 +137,88 @@ class EncryptionOrchestrator:
 
     The returned mapping contains versioned algorithm and Argon2id metadata,
     plus Base64-encoded ``salt``, ``nonce``, and ``ciphertext`` fields.
-    Passwords are normalized to NFC before UTF-8 encoding.
+    Passwords are normalized to NFC before UTF-8 encoding. Keep the
+    configuration of injected derivators immutable for the lifetime of this
+    orchestrator; their parameters are validated at construction and used for
+    key derivation and recorded metadata.
     """
 
-    def __init__(self, key_derivator: KeyDerivator, aes_cipher: AESCipher):
+    __slots__ = (
+        "_key_derivator",
+        "_password_derivator",
+        "_aes_cipher",
+        "_config",
+    )
+
+    def __init__(
+        self,
+        key_derivator: EncryptionKeyDerivator,
+        aes_cipher: AESCipher,
+        *,
+        config: Crypto | None = None,
+    ):
         """Create an orchestrator using the supplied derivator and cipher.
 
         Args:
-            key_derivator: Component used to derive an AES key from a password.
+            key_derivator: Component used to derive a final AES-256 key.
+                Keep its derivator configuration unchanged after injection.
             aes_cipher: Component used for AES-GCM encryption and decryption.
-        """
-        self.key_derivator = key_derivator
-        self.aes_cipher = aes_cipher
+            config: Instance configuration used to resolve the default
+                key-file path. Defaults to a fresh ``Crypto`` configuration.
 
-    def encrypt(self, password: str, data: bytes) -> dict:
+        Raises:
+            ValidationError: If a dependency has an invalid interface, or
+                the password derivator's Argon2id parameters are invalid.
+        """
+        if not callable(getattr(key_derivator, "derive", None)):
+            raise ValidationError(
+                "The encryption key derivator must provide derive()."
+            )
+        password_derivator = _validate_password_derivator(
+            getattr(key_derivator, "password_derivator", None)
+        )
+        if (
+            not callable(getattr(aes_cipher, "encrypt", None))
+            or not callable(getattr(aes_cipher, "decrypt", None))
+        ):
+            raise ValidationError(
+                "The AES cipher must provide callable encrypt() and decrypt()."
+            )
+        if config is not None and not isinstance(config, Crypto):
+            raise ValidationError("Invalid configuration object.")
+        self._key_derivator = key_derivator
+        # Retain the underlying password derivator for Argon2id metadata and
+        # temporary per-record derivators. No key or secret is stored here.
+        self._password_derivator = password_derivator
+        self._aes_cipher = aes_cipher
+        self._config = config if config is not None else Crypto()
+
+    @property
+    def key_derivator(self) -> EncryptionKeyDerivator:
+        return self._key_derivator
+
+    @property
+    def password_derivator(self) -> _PasswordDerivatorLike:
+        return self._password_derivator
+
+    @property
+    def aes_cipher(self) -> AESCipher:
+        return self._aes_cipher
+
+    @overload
+    def encrypt(self, password: str, data: bytes) -> dict: ...
+
+    @overload
+    def encrypt(
+        self, password: str, data: bytes, key_file: KeyFile | None
+    ) -> dict: ...
+
+    def encrypt(
+        self,
+        password: str,
+        data: bytes,
+        key_file: KeyFile | None | _KeyFileUnset = _KEY_FILE_UNSET,
+    ) -> dict:
         """Encrypt bytes and return a versioned mapping of encoded components.
 
         A fresh random salt and nonce are generated for every call.
@@ -64,6 +227,9 @@ class EncryptionOrchestrator:
         Args:
             password: Password normalized to NFC and encoded as UTF-8.
             data: Plaintext bytes.
+            key_file: Open key-file object to combine with the password, or
+                ``None`` to explicitly disable the configured key file. If
+                omitted, the configured key file is loaded when enabled.
 
         Returns:
             A versioned mapping containing algorithm/KDF metadata and Base64
@@ -80,23 +246,35 @@ class EncryptionOrchestrator:
             if not isinstance(data, bytes):
                 raise ValidationError("Data to encrypt must be the byte type.")
 
-            metadata = self._metadata()
-            salt = secrets.token_bytes(16)
-            key = self.key_derivator.derive(password_bytes, salt)
-            nonce = secrets.token_bytes(12)
+            resolved_key_file, owned_key_file = self._resolve_key_file(key_file)
+            try:
+                requires_key_file = resolved_key_file is not None
+                metadata = self._metadata(requires_key_file)
+                salt = secrets.token_bytes(SALT_SIZE)
+                key = self.key_derivator.derive(
+                    password_bytes,
+                    salt,
+                    key_file=resolved_key_file,
+                )
+                nonce = secrets.token_bytes(AES_GCM_NONCE_SIZE)
 
-            ciphertext = self.aes_cipher.encrypt(
-                key,
-                nonce,
-                data,
-                associated_data=self._associated_data(metadata),
-            )
-            return {
-                **metadata,
-                "salt": base64.b64encode(salt).decode("utf-8"),
-                "nonce": base64.b64encode(nonce).decode("utf-8"),
-                "ciphertext": base64.b64encode(ciphertext).decode("utf-8"),
-            }
+                ciphertext = self.aes_cipher.encrypt(
+                    key,
+                    nonce,
+                    data,
+                    associated_data=self._associated_data(metadata),
+                )
+                return {
+                    **metadata,
+                    "salt": base64.b64encode(salt).decode("utf-8"),
+                    "nonce": base64.b64encode(nonce).decode("utf-8"),
+                    "ciphertext": base64.b64encode(ciphertext).decode("utf-8"),
+                }
+            finally:
+                if owned_key_file and resolved_key_file is not None:
+                    resolved_key_file.close()
+        except AuthenticationError:
+            raise
         except CryptoError:
             raise
         except Exception as e:
@@ -104,7 +282,25 @@ class EncryptionOrchestrator:
                 "Failure to validate or encrypt the data."
             ) from e
 
-    def decrypt(self, password: str, encrypted_data: dict) -> bytes:
+    @overload
+    def decrypt(
+        self, password: str, encrypted_data: dict
+    ) -> bytes: ...
+
+    @overload
+    def decrypt(
+        self,
+        password: str,
+        encrypted_data: dict,
+        key_file: KeyFile | None,
+    ) -> bytes: ...
+
+    def decrypt(
+        self,
+        password: str,
+        encrypted_data: dict,
+        key_file: KeyFile | None | _KeyFileUnset = _KEY_FILE_UNSET,
+    ) -> bytes:
         """Decode, authenticate, and decrypt an encrypted payload.
 
         Args:
@@ -143,9 +339,9 @@ class EncryptionOrchestrator:
                 base64.b64decode(value, validate=True)
                 for value in encoded_values
             )
-            if len(salt) != 16:
+            if len(salt) != SALT_SIZE:
                 raise ValidationError("Invalid salt length.")
-            if len(nonce) != 12:
+            if len(nonce) != AES_GCM_NONCE_SIZE:
                 raise ValidationError("Invalid nonce length.")
             if len(ciphertext) < 16:
                 raise ValidationError("Ciphertext is too short.")
@@ -165,42 +361,123 @@ class EncryptionOrchestrator:
                 "The encrypted data or password is invalid."
             ) from e
 
+        resolved_key_file = None
+        owned_key_file = False
         try:
-            key_derivator = self._derivator_for(metadata["kdf"])
-            associated_data = self._associated_data(metadata)
-            key = key_derivator.derive(password_bytes, salt)
+            resolved_key_file, owned_key_file = self._resolve_key_file(
+                key_file,
+                required=metadata["requires_key_file"],
+            )
+            try:
+                password_derivator = self._derivator_for(metadata["kdf"])
+                associated_data = self._associated_data(metadata)
+                key = self.key_derivator.derive(
+                    password_bytes,
+                    salt,
+                    key_file=resolved_key_file,
+                    password_derivator=password_derivator,
+                )
+            except AuthenticationError:
+                raise
+            except CryptoError:
+                raise
+            except Exception as e:
+                raise ValidationError("Key derivation failed.") from e
+
+            try:
+                return self.aes_cipher.decrypt(
+                    key,
+                    nonce,
+                    ciphertext,
+                    associated_data=associated_data,
+                )
+            except IntegrityError:
+                raise
+            except ValidationError:
+                raise
+            except AuthenticationError:
+                raise
+            except Exception as e:
+                raise IntegrityError(
+                    "Decryption failed: incorrect password or corrupted data."
+                ) from e
+        except AuthenticationError:
+            raise
         except CryptoError:
             raise
         except Exception as e:
-            raise ValidationError("Key derivation failed.") from e
-
-        try:
-            return self.aes_cipher.decrypt(
-                key, nonce, ciphertext, associated_data=associated_data
-            )
-        except IntegrityError:
-            raise
-        except ValidationError:
-            raise
-        except Exception as e:
-            raise IntegrityError(
-                "Decryption failed: incorrect password or corrupted data."
+            raise ValidationError(
+                "The encrypted data or password is invalid."
             ) from e
+        finally:
+            if owned_key_file and resolved_key_file is not None:
+                resolved_key_file.close()
 
-    def _metadata(self) -> dict:
+    def _resolve_key_file(
+        self,
+        key_file: KeyFile | None | _KeyFileUnset,
+        *,
+        required: bool | None = None,
+    ) -> tuple[KeyFile | None, bool]:
+        """Resolve and load a key file without retaining it on the orchestrator."""
+        if key_file is not _KEY_FILE_UNSET and key_file is not None:
+            if not isinstance(key_file, KeyFile):
+                raise ValidationError("key_file must be a KeyFile object.")
+            if required is False:
+                raise ValidationError(
+                    "An explicit key file is not allowed when "
+                    "requires_key_file is false."
+                )
+            if required is True or required is None:
+                return key_file, False
+
+        if key_file is None:
+            if required is True:
+                raise ValidationError(
+                    "A key file is required by the encrypted data."
+                )
+            return None, False
+        if required is False:
+            return None, False
+
+        key_file_config = self._config.KEY_FILE_CONFIG
+        if not isinstance(key_file_config, KeyFileConfig):
+            raise ValidationError("The key-file configuration is invalid.")
+        if type(key_file_config.enabled) is not bool:
+            raise ValidationError("The key-file configuration is invalid.")
+        if not key_file_config.enabled:
+            if required is True:
+                raise ValidationError(
+                    "A key file is required by the encrypted data."
+                )
+            return None, False
+        if not isinstance(key_file_config.path, (str, os.PathLike)):
+            raise ValidationError(
+                "The enabled key-file configuration must provide a path."
+            )
+        return KeyFile.load(
+            cast(str | os.PathLike[str], key_file_config.path)
+        ), True
+
+    def _metadata(self, requires_key_file: bool = False) -> dict:
         """Return immutable algorithm and KDF parameters for this record."""
+        if type(requires_key_file) is not bool:
+            raise ValidationError(
+                "requires_key_file must be a boolean."
+            )
         return {
             "version": _FORMAT_VERSION,
             "algorithm": _ALGORITHM,
             "kdf": {
                 "algorithm": _KDF_ALGORITHM,
-                "length": self.key_derivator.length,
-                "memory_cost": self.key_derivator.memory_cost,
-                "time_cost": self.key_derivator.time_cost,
-                "parallelism": self.key_derivator.parallelism,
+                "length": self.password_derivator.length,
+                "memory_cost": self.password_derivator.memory_cost,
+                "time_cost": self.password_derivator.time_cost,
+                "parallelism": self.password_derivator.parallelism,
             },
             "password_encoding": _PASSWORD_ENCODING,
             "password_normalization": _PASSWORD_NORMALIZATION,
+            "requires_key_file": requires_key_file,
         }
 
     @staticmethod
@@ -231,6 +508,10 @@ class EncryptionOrchestrator:
             raise ValidationError("The password encoding is unsupported.")
         if encrypted_data["password_normalization"] != _PASSWORD_NORMALIZATION:
             raise ValidationError("The password normalization is unsupported.")
+        if type(encrypted_data["requires_key_file"]) is not bool:
+            raise ValidationError(
+                "The requires_key_file metadata must be a boolean."
+            )
 
         kdf = encrypted_data["kdf"]
         if not isinstance(kdf, dict) or set(kdf) != {
@@ -255,9 +536,9 @@ class EncryptionOrchestrator:
                 raise ValidationError(
                     f"The Argon2id {field} must be a positive integer."
                 )
-        if kdf["length"] not in (16, 24, 32):
+        if kdf["length"] != AES_KEY_SIZE:
             raise ValidationError(
-                "The Argon2id key length is unsupported by AES-GCM."
+                f"The Argon2id key length must be exactly {AES_KEY_SIZE} bytes."
             )
         if (
             kdf["memory_cost"] > MAX_KDF_MEMORY_COST
@@ -268,7 +549,7 @@ class EncryptionOrchestrator:
             raise ValidationError(
                 "The Argon2id parameters exceed permitted limits."
             )
-        if self.key_derivator.profile is not KDFProfile.TEST and (
+        if self.password_derivator.profile is not KDFProfile.TEST and (
             kdf["memory_cost"] < 64 * 1024
             or kdf["time_cost"] < 3
             or kdf["parallelism"] < 4
@@ -284,27 +565,30 @@ class EncryptionOrchestrator:
                 "kdf",
                 "password_encoding",
                 "password_normalization",
+                "requires_key_file",
             )
         }
 
-    def _derivator_for(self, parameters: dict) -> KeyDerivator:
+    def _derivator_for(
+        self, parameters: dict
+    ) -> _PasswordDerivatorLike:
         """Use recorded KDF parameters within the local decryption policy."""
         if (
-            self.key_derivator.profile is KDFProfile.TEST
-            and parameters["length"] == self.key_derivator.length
-            and parameters["memory_cost"] == self.key_derivator.memory_cost
-            and parameters["time_cost"] == self.key_derivator.time_cost
-            and parameters["parallelism"] == self.key_derivator.parallelism
+            self.password_derivator.profile is KDFProfile.TEST
+            and parameters["length"] == self.password_derivator.length
+            and parameters["memory_cost"] == self.password_derivator.memory_cost
+            and parameters["time_cost"] == self.password_derivator.time_cost
+            and parameters["parallelism"] == self.password_derivator.parallelism
         ):
-            return self.key_derivator
-        return KeyDerivator(
+            return self.password_derivator
+        return PasswordDerivator(
             length=parameters["length"],
             memory_cost=parameters["memory_cost"],
             time_cost=parameters["time_cost"],
             parallelism=parameters["parallelism"],
             profile=(
                 KDFProfile.TEST
-                if self.key_derivator.profile is KDFProfile.TEST
+                if self.password_derivator.profile is KDFProfile.TEST
                 else KDFProfile.DECRYPTION
             ),
             max_memory_cost=MAX_KDF_MEMORY_COST,

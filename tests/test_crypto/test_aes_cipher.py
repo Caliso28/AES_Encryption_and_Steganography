@@ -1,10 +1,12 @@
-import pytest
 import secrets
-from crypto.aes_cipher import AESCipher
-from crypto.exceptions import IntegrityError, ValidationError
-from crypto.key_derivator import KeyDerivator
-from crypto.encryption_orchestrator import EncryptionOrchestrator
 
+import pytest
+
+from crypto.aes_cipher import AESCipher
+from crypto.encryption_key_derivator import EncryptionKeyDerivator
+from crypto.encryption_orchestrator import EncryptionOrchestrator
+from crypto.exceptions import IntegrityError, ValidationError
+from crypto.password_derivator import PasswordDerivator
 
 KEY = b"0123456789abcdef0123456789abcdef"
 NONCE = b"012345678901"
@@ -113,7 +115,10 @@ def test_nonce_reuse_is_security_risk(cipher):
 
 
 def test_orchestrator_generates_distinct_nonces_by_default():
-    orchestrator = EncryptionOrchestrator(KeyDerivator(), AESCipher())
+    orchestrator = EncryptionOrchestrator(
+        EncryptionKeyDerivator(PasswordDerivator()),
+        AESCipher(),
+    )
 
     password = "passphrase"
     data = b"secret"

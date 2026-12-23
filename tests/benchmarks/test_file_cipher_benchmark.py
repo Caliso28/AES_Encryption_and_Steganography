@@ -5,7 +5,6 @@ import pytest
 from config import Crypto
 from crypto.file_cipher import encrypt_file
 
-
 PASSWORD = "benchmark passphrase"
 
 

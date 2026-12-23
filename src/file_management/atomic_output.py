@@ -2,6 +2,7 @@
 
 import logging
 import os
+import platform
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import IO
@@ -85,10 +86,11 @@ class AtomicOutput:
 
         This method is valid only once, while the context is open. It closes
         the stream before publishing. Raises ``OutputPublicationError`` if
-        flushing, syncing, closing, or hard-link publication fails. On
-        failure, context exit attempts to remove the temporary file; an
-        unlink failure is logged but does not replace the publication error,
-        and ``temporary_path`` remains available for manual cleanup.
+        flushing, syncing, closing, or publication fails. POSIX uses a hard
+        link, while Windows uses a same-directory rename. On failure, context
+        exit attempts to remove the temporary file; an unlink failure is
+        logged but does not replace the publication error, and
+        ``temporary_path`` remains available for manual cleanup.
         """
         if self.published_path is not None:
             raise AtomicOutputStateError(
@@ -112,7 +114,10 @@ class AtomicOutput:
                     self.destination_dir, self.target_name, attempt
                 )
                 try:
-                    os.link(temporary_path, final_path)
+                    if platform.system() == "Windows":
+                        os.rename(temporary_path, final_path)
+                    else:
+                        os.link(temporary_path, final_path)
                 except FileExistsError:
                     attempt += 1
                     continue

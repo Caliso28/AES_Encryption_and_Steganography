@@ -11,7 +11,6 @@ class FileManagementError(Exception):
     transitions, temporary-file creation failures, and publication failures.
     """
 
-    pass
 
 
 class InvalidOutputNameError(FileManagementError):
@@ -21,7 +20,6 @@ class InvalidOutputNameError(FileManagementError):
     extensions when disallowed, or component names exceeding the length limit.
     """
 
-    pass
 
 
 class InvalidAttemptError(FileManagementError):
@@ -31,7 +29,6 @@ class InvalidAttemptError(FileManagementError):
     also invalid.
     """
 
-    pass
 
 
 class AtomicOutputStateError(FileManagementError):
@@ -41,7 +38,6 @@ class AtomicOutputStateError(FileManagementError):
     after commit, or outside an active context.
     """
 
-    pass
 
 
 class OutputCreationError(FileManagementError):
@@ -51,7 +47,6 @@ class OutputCreationError(FileManagementError):
     or the filesystem operation may have failed.
     """
 
-    pass
 
 
 class OutputPublicationError(FileManagementError):
@@ -60,5 +55,3 @@ class OutputPublicationError(FileManagementError):
     Raised for flush, sync, close, or collision-safe hard-link publication
     failures. It does not indicate that an existing destination was replaced.
     """
-
-    pass

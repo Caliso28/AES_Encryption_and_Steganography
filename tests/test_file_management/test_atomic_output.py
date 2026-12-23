@@ -1,5 +1,6 @@
-from pathlib import Path
+import platform
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -108,6 +109,7 @@ def test_atomic_output_rejects_double_commit(tmp_path):
 def test_atomic_output_cleans_temporary_file_when_link_fails(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(atomic_output.platform, "system", lambda: "Linux")
     output = AtomicOutput(tmp_path, "result.bin")
     temporary_path = None
 
@@ -118,14 +120,13 @@ def test_atomic_output_cleans_temporary_file_when_link_fails(
     monkeypatch.setattr(atomic_output.os, "link", fail_link)
     with pytest.raises(
         OutputPublicationError, match="publish the output file"
-    ) as error:
-        with output as opened_output:
-            stream = opened_output.stream
-            assert stream is not None
-            stream.write(b"content")
-            temporary_path = opened_output.temporary_path
-            assert temporary_path is not None
-            opened_output.commit()
+    ) as error, output as opened_output:
+        stream = opened_output.stream
+        assert stream is not None
+        stream.write(b"content")
+        temporary_path = opened_output.temporary_path
+        assert temporary_path is not None
+        opened_output.commit()
 
     assert isinstance(error.value.__cause__, OSError)
     assert temporary_path is not None
@@ -148,14 +149,13 @@ def test_atomic_output_cleans_temporary_file_when_fsync_fails(
     monkeypatch.setattr(atomic_output.os, "fsync", fail_fsync)
     with pytest.raises(
         OutputPublicationError, match="synchronize or publish"
-    ) as error:
-        with output as opened_output:
-            stream = opened_output.stream
-            assert stream is not None
-            stream.write(b"content")
-            temporary_path = opened_output.temporary_path
-            assert temporary_path is not None
-            opened_output.commit()
+    ) as error, output as opened_output:
+        stream = opened_output.stream
+        assert stream is not None
+        stream.write(b"content")
+        temporary_path = opened_output.temporary_path
+        assert temporary_path is not None
+        opened_output.commit()
 
     assert isinstance(error.value.__cause__, OSError)
     assert temporary_path is not None
@@ -167,6 +167,8 @@ def test_atomic_output_cleans_temporary_file_when_fsync_fails(
 def test_atomic_output_reports_temporary_cleanup_failure_after_publish(
     tmp_path, monkeypatch, caplog
 ):
+    if platform.system() == "Windows":
+        pytest.skip("Windows rename consumes the temporary file")
     output = AtomicOutput(tmp_path, "result.bin")
     original_unlink = Path.unlink
 
@@ -199,6 +201,7 @@ def test_atomic_output_reports_temporary_cleanup_failure_after_publish(
 def test_atomic_output_preserves_publication_error_when_cleanup_fails(
     tmp_path, monkeypatch, caplog
 ):
+    monkeypatch.setattr(atomic_output.platform, "system", lambda: "Linux")
     output = AtomicOutput(tmp_path, "result.bin")
     original_unlink = Path.unlink
     temporary_path = None
@@ -281,9 +284,8 @@ def test_atomic_output_publication_survives_later_exception(tmp_path):
 def test_atomic_output_rejects_double_entry(tmp_path):
     output = AtomicOutput(tmp_path, "result.bin")
 
-    with output:
-        with pytest.raises(AtomicOutputStateError, match="already open"):
-            output.__enter__()
+    with output, pytest.raises(AtomicOutputStateError, match="already open"):
+        output.__enter__()
 
 
 def test_atomic_output_rejects_path_as_target_name(tmp_path):
@@ -378,17 +380,17 @@ def test_atomic_output_publication_step_failures_leave_no_published_output(
 
         monkeypatch.setattr("tempfile._TemporaryFileWrapper.close", fail_close)
     else:
+        monkeypatch.setattr(atomic_output.platform, "system", lambda: "Linux")
         monkeypatch.setattr(
             atomic_output.os,
             "link",
             lambda _source, _destination: (_ for _ in ()).throw(exception),
         )
 
-    with pytest.raises(OutputPublicationError):
-        with output as opened:
-            stream = opened.stream
-            assert stream is not None
-            stream.write(b"content")
-            opened.commit()
+    with pytest.raises(OutputPublicationError), output as opened:
+        stream = opened.stream
+        assert stream is not None
+        stream.write(b"content")
+        opened.commit()
 
     assert not (tmp_path / "result.bin").exists()
