@@ -1,7 +1,7 @@
 """Generic helpers for constructing output file names."""
 
-from pathlib import Path, PureWindowsPath
 import re
+from pathlib import Path, PureWindowsPath
 
 from .exceptions import InvalidAttemptError, InvalidOutputNameError
 

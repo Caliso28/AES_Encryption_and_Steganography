@@ -14,14 +14,16 @@ Base64 strings. The version and metadata are serialized canonically and
 authenticated as AES-GCM associated data; Argon2id parameters are recorded so
 future releases can retain the ability to decrypt records created with older
 settings. Decryption bounds the recorded costs by the local KDF resource
-limits.
+limits. The injected `PasswordDerivator` and the recorded Argon2id parameters
+must both specify a 32-byte key; incompatible lengths are rejected before
+Argon2id runs.
 
 In-memory format version 1 and binary stream/file format `CRP1` normalize
 string passwords to NFC before UTF-8 encoding. APIs that accept `bytes`
 passwords keep treating them as raw bytes; bytes are not decoded or
-normalised. `KeyDerivator.derive()` accepts bytes only, which must already be
-prepared by the calling API. Decryption never tries alternate password
-representations.
+normalised. `PasswordDerivator.derive()` accepts bytes only, which must
+already be prepared by the calling API. Decryption never tries alternate
+password representations.
 The decoded salt must be exactly 16 bytes, the nonce exactly 12 bytes, and the
 ciphertext at least 16 bytes for the AES-GCM authentication tag. Decryption
 rejects components with other lengths before deriving a key. Only this

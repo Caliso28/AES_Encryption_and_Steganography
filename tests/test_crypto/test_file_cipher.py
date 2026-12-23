@@ -1,17 +1,25 @@
-from concurrent.futures import ThreadPoolExecutor
-from io import BytesIO
 import multiprocessing
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from config import Crypto, KDFProfile
+from authentification.exceptions import KeyFileStateError
+from authentification.key_file import KeyFile
+from config import Crypto, KeyFileConfig, KDFProfile
 from crypto import file_cipher
-from crypto.exceptions import CryptoFileError, IntegrityError, ValidationError
-from crypto.file_cipher import (
-    decrypt_file as decrypt_file_to_path,
-    encrypt_file,
+from crypto.encryption_key_derivator import EncryptionKeyDerivator
+from crypto.exceptions import (
+    CryptoFileError,
+    HeaderError,
+    IntegrityError,
+    ValidationError,
 )
+from crypto.file_cipher import decrypt_file as decrypt_file_to_path
+from crypto.file_cipher import encrypt_file
 from crypto.stream_crypto import decrypt_stream, encrypt_stream
 from file_management import atomic_output
 from file_management.atomic_output import AtomicOutput
@@ -19,7 +27,6 @@ from file_management.exceptions import (
     OutputCreationError,
     OutputPublicationError,
 )
-
 
 PASSWORD = "test passphrase"
 CONFIG = Crypto(
@@ -29,6 +36,16 @@ CONFIG = Crypto(
     PARALLELISM=1,
     KDF_PROFILE=KDFProfile.TEST,
 )
+
+
+def _config_with_key_file(path: str | Path | None) -> Crypto:
+    return replace(
+        CONFIG,
+        KEY_FILE_CONFIG=KeyFileConfig(
+            enabled=path is not None,
+            path=path,
+        ),
+    )
 
 
 def _encrypt_file_with_barrier(source_path, destination, barrier, results):
@@ -446,7 +463,10 @@ def test_encrypt_file_preserves_file_created_while_output_is_being_written(
     source = tmp_path / "document.txt"
     source.write_bytes(b"source content")
     first_candidate = tmp_path / "document_encrypted.txt"
-    original_link = atomic_output.os.link
+    publish_operation = (
+        "rename" if atomic_output.platform.system() == "Windows" else "link"
+    )
+    original_publish = getattr(atomic_output.os, publish_operation)
     created_during_publish = False
 
     def create_collision_then_publish(temporary_path, final_path):
@@ -454,10 +474,10 @@ def test_encrypt_file_preserves_file_created_while_output_is_being_written(
         if final_path == first_candidate and not created_during_publish:
             created_during_publish = True
             first_candidate.write_bytes(b"created concurrently")
-        return original_link(temporary_path, final_path)
+        return original_publish(temporary_path, final_path)
 
     monkeypatch.setattr(
-        atomic_output.os, "link", create_collision_then_publish
+        atomic_output.os, publish_operation, create_collision_then_publish
     )
 
     result = encrypt_file(source, PASSWORD, None, tmp_path, CONFIG)
@@ -797,7 +817,11 @@ def test_encrypt_file_failure_at_each_publication_stage_is_atomic(
     else:
         monkeypatch.setattr(
             atomic_output.os,
-            "link",
+            (
+                "rename"
+                if atomic_output.platform.system() == "Windows"
+                else "link"
+            ),
             lambda _source, _destination: (_ for _ in ()).throw(exception),
         )
         expected = OutputPublicationError
@@ -807,3 +831,315 @@ def test_encrypt_file_failure_at_each_publication_stage_is_atomic(
 
     assert not (tmp_path / "document_encrypted.txt").exists()
     assert not (tmp_path / "document_encrypted(1).txt").exists()
+
+
+def test_file_cipher_uses_configured_key_file_for_round_trip(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"configured key-file content")
+    key_path = tmp_path / "configured.key"
+    KeyFile.generate(key_path).close()
+    config = _config_with_key_file(key_path)
+    loaded = []
+    original_load = KeyFile.load
+
+    def track_load(path):
+        key_file = original_load(path)
+        loaded.append(key_file)
+        return key_file
+
+    monkeypatch.setattr(KeyFile, "load", track_load)
+
+    encrypted_path = encrypt_file(source, PASSWORD, config=config)
+    assert encrypted_path.read_bytes()[4] == 1
+    assert loaded[0].is_closed
+    decrypted_path = decrypt_file_to_path(
+        encrypted_path, PASSWORD, config=config
+    )
+
+    assert len(loaded) == 2
+    assert all(key_file.is_closed for key_file in loaded)
+    assert decrypted_path.read_bytes() == source.read_bytes()
+
+
+def test_explicit_none_disables_configured_key_file_for_both_operations(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"no configured key")
+    config = _config_with_key_file(tmp_path / "missing.key")
+
+    def unexpected_load(_path):
+        raise AssertionError("explicit None must disable configured loading")
+
+    monkeypatch.setattr(KeyFile, "load", unexpected_load)
+    encrypted_path = encrypt_file(
+        source, PASSWORD, config=config, key_file=None
+    )
+    assert encrypted_path.read_bytes()[4] == 0
+
+    decrypted_path = decrypt_file_to_path(
+        encrypted_path, PASSWORD, config=config, key_file=None
+    )
+    assert decrypted_path.read_bytes() == source.read_bytes()
+
+
+def test_explicit_key_file_is_used_and_never_closed_on_success(tmp_path):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"explicit key")
+    key_file = KeyFile.generate(tmp_path / "explicit.key")
+
+    encrypted_path = encrypt_file(
+        source, PASSWORD, None, None, CONFIG, key_file
+    )
+    decrypted_path = decrypt_file_to_path(
+        encrypted_path, PASSWORD, None, None, CONFIG, key_file
+    )
+
+    assert encrypted_path.read_bytes()[4] == 1
+    assert decrypted_path.read_bytes() == source.read_bytes()
+    assert not key_file.is_closed
+    key_file.close()
+
+
+def test_configured_key_file_is_closed_after_derivation_error(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"secret")
+    key_path = tmp_path / "configured.key"
+    KeyFile.generate(key_path).close()
+    config = _config_with_key_file(key_path)
+    loaded = []
+    original_load = KeyFile.load
+
+    def track_load(path):
+        key_file = original_load(path)
+        loaded.append(key_file)
+        return key_file
+
+    error = KeyFileStateError("derivation key state failed")
+
+    def fail_derivation(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(KeyFile, "load", track_load)
+    monkeypatch.setattr(EncryptionKeyDerivator, "derive", fail_derivation)
+
+    with pytest.raises(KeyFileStateError) as raised:
+        encrypt_file(source, PASSWORD, config=config)
+
+    assert raised.value is error
+    assert len(loaded) == 1
+    assert loaded[0].is_closed
+
+
+def test_key_file_close_error_does_not_mask_active_authentication_error(
+    tmp_path, monkeypatch, caplog
+):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"secret")
+    key_path = tmp_path / "configured.key"
+    KeyFile.generate(key_path).close()
+    config = _config_with_key_file(key_path)
+    error = KeyFileStateError("original authentication error")
+
+    def fail_derivation(*_args, **_kwargs):
+        raise error
+
+    def fail_close(_key_file):
+        raise OSError("close failed")
+
+    monkeypatch.setattr(EncryptionKeyDerivator, "derive", fail_derivation)
+    monkeypatch.setattr(KeyFile, "close", fail_close)
+
+    with pytest.raises(KeyFileStateError) as raised:
+        encrypt_file(source, PASSWORD, config=config)
+
+    assert raised.value is error
+    assert "Could not close a loaded key file" in caplog.text
+
+
+@pytest.mark.parametrize("operation", ["encrypt", "decrypt"])
+def test_explicit_key_file_is_not_closed_after_operation_error(
+    tmp_path, monkeypatch, operation
+):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"explicit key lifecycle")
+    key_file = KeyFile.generate(tmp_path / "explicit.key")
+    encrypted_path = encrypt_file(
+        source, PASSWORD, config=CONFIG, key_file=key_file
+    )
+
+    error = KeyFileStateError("explicit key state failed")
+
+    def fail_derivation(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(EncryptionKeyDerivator, "derive", fail_derivation)
+    with pytest.raises(KeyFileStateError) as raised:
+        if operation == "encrypt":
+            encrypt_file(source, PASSWORD, config=CONFIG, key_file=key_file)
+        else:
+            decrypt_file_to_path(
+                encrypted_path, PASSWORD, config=CONFIG, key_file=key_file
+            )
+
+    assert raised.value is error
+    assert not key_file.is_closed
+    key_file.close()
+
+
+@pytest.mark.parametrize("operation", ["encrypt", "decrypt"])
+def test_file_cipher_rejects_non_key_file_values(tmp_path, operation):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"explicit key")
+    key_file = KeyFile.generate(tmp_path / "explicit.key")
+    encrypted_path = encrypt_file(
+        source, PASSWORD, config=CONFIG, key_file=key_file
+    )
+    key_file.close()
+    invalid_key_file = cast(KeyFile, object())
+
+    with pytest.raises(ValidationError, match="KeyFile object"):
+        if operation == "encrypt":
+            encrypt_file(
+                source, PASSWORD, config=CONFIG, key_file=invalid_key_file
+            )
+        else:
+            decrypt_file_to_path(
+                encrypted_path,
+                PASSWORD,
+                config=CONFIG,
+                key_file=invalid_key_file,
+            )
+
+
+def test_decrypt_does_not_load_configured_key_file_when_header_flag_is_zero(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"no key required")
+    encrypted_path = encrypt_file(source, PASSWORD, config=CONFIG)
+    config = _config_with_key_file(tmp_path / "missing.key")
+
+    def unexpected_load(_path):
+        raise AssertionError("header flag zero must skip configured loading")
+
+    monkeypatch.setattr(KeyFile, "load", unexpected_load)
+
+    decrypted_path = decrypt_file_to_path(
+        encrypted_path, PASSWORD, config=config
+    )
+    assert decrypted_path.read_bytes() == source.read_bytes()
+
+
+def test_decrypt_explicit_none_and_missing_key_file_when_required(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"requires key")
+    key_file = KeyFile.generate(tmp_path / "explicit.key")
+    encrypted_path = encrypt_file(
+        source, PASSWORD, config=CONFIG, key_file=key_file
+    )
+    key_file.close()
+
+    with pytest.raises(ValidationError, match="key file is required"):
+        decrypt_file_to_path(
+            encrypted_path, PASSWORD, config=CONFIG, key_file=None
+        )
+    with pytest.raises(ValidationError, match="key file is required"):
+        decrypt_file_to_path(encrypted_path, PASSWORD, config=CONFIG)
+
+
+@pytest.mark.parametrize("wrong_password", [False, True])
+def test_configured_key_file_is_closed_after_decryption_success_or_error(
+    tmp_path, monkeypatch, wrong_password
+):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"decryption lifecycle")
+    key_path = tmp_path / "configured.key"
+    key_file = KeyFile.generate(key_path)
+    encrypted_path = encrypt_file(
+        source, PASSWORD, config=CONFIG, key_file=key_file
+    )
+    key_file.close()
+    config = _config_with_key_file(key_path)
+    loaded = []
+    original_load = KeyFile.load
+
+    def track_load(path):
+        loaded_key_file = original_load(path)
+        loaded.append(loaded_key_file)
+        return loaded_key_file
+
+    monkeypatch.setattr(KeyFile, "load", track_load)
+    password = "incorrect" if wrong_password else PASSWORD
+
+    if wrong_password:
+        with pytest.raises(IntegrityError):
+            decrypt_file_to_path(encrypted_path, password, config=config)
+    else:
+        decrypted_path = decrypt_file_to_path(
+            encrypted_path, password, config=config
+        )
+        assert decrypted_path.read_bytes() == source.read_bytes()
+
+    assert len(loaded) == 1
+    assert loaded[0].is_closed
+
+
+def test_decrypt_preserves_authentication_exception_and_closes_loaded_key(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "document.txt"
+    source.write_bytes(b"authentication error")
+    key_path = tmp_path / "configured.key"
+    key_file = KeyFile.generate(key_path)
+    encrypted_path = encrypt_file(
+        source, PASSWORD, config=CONFIG, key_file=key_file
+    )
+    key_file.close()
+    config = _config_with_key_file(key_path)
+    loaded = []
+    original_load = KeyFile.load
+
+    def track_load(path):
+        loaded_key_file = original_load(path)
+        loaded.append(loaded_key_file)
+        return loaded_key_file
+
+    error = KeyFileStateError("authentication state failed")
+
+    def fail_decryption(*_args, **_kwargs):
+        if False:
+            yield b""
+        raise error
+
+    monkeypatch.setattr(KeyFile, "load", track_load)
+    monkeypatch.setattr(file_cipher, "decrypt_stream", fail_decryption)
+
+    with pytest.raises(KeyFileStateError) as raised:
+        decrypt_file_to_path(encrypted_path, PASSWORD, config=config)
+
+    assert raised.value is error
+    assert len(loaded) == 1
+    assert loaded[0].is_closed
+
+
+def test_decrypt_incomplete_header_is_validated_without_loading_key_file(
+    tmp_path, monkeypatch
+):
+    encrypted_path = tmp_path / "truncated.bin"
+    encrypted_path.write_bytes(b"CRP1\x01")
+    config = _config_with_key_file(tmp_path / "missing.key")
+
+    def unexpected_load(_path):
+        raise AssertionError("an incomplete header must not load a key file")
+
+    monkeypatch.setattr(KeyFile, "load", unexpected_load)
+
+    with pytest.raises(HeaderError, match="too short"):
+        decrypt_file_to_path(encrypted_path, PASSWORD, config=config)

@@ -9,7 +9,6 @@ import pytest
 
 from crypto.aes_cipher import AESCipher
 
-
 KEY = b"0123456789abcdef0123456789abcdef"
 NONCE = b"012345678901"
 

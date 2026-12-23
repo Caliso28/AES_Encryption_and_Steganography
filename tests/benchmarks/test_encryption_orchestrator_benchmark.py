@@ -7,11 +7,11 @@ import secrets
 
 import pytest
 
-from crypto.aes_cipher import AESCipher
-from crypto.encryption_orchestrator import EncryptionOrchestrator
 from config import KDFProfile
-from crypto.key_derivator import KeyDerivator
-
+from crypto.aes_cipher import AESCipher
+from crypto.encryption_key_derivator import EncryptionKeyDerivator
+from crypto.encryption_orchestrator import EncryptionOrchestrator
+from crypto.password_derivator import PasswordDerivator
 
 PASSWORD = "benchmark passphrase"
 
@@ -19,11 +19,13 @@ PASSWORD = "benchmark passphrase"
 @pytest.fixture
 def orchestrator():
     return EncryptionOrchestrator(
-        KeyDerivator(
-            memory_cost=8 * 1024,
-            time_cost=1,
-            parallelism=1,
-            profile=KDFProfile.TEST,
+        EncryptionKeyDerivator(
+            PasswordDerivator(
+                memory_cost=8 * 1024,
+                time_cost=1,
+                parallelism=1,
+                profile=KDFProfile.TEST,
+            )
         ),
         AESCipher(),
     )

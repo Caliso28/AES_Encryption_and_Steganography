@@ -10,13 +10,19 @@ and nonce and derives an AES key with the recorded Argon2id parameters.
 
 ```python
 from crypto.aes_cipher import AESCipher
+from crypto.encryption_key_derivator import EncryptionKeyDerivator
 from crypto.encryption_orchestrator import EncryptionOrchestrator
-from crypto.key_derivator import KeyDerivator
+from crypto.password_derivator import PasswordDerivator
 
-crypto = EncryptionOrchestrator(KeyDerivator(), AESCipher())
+key_derivator = EncryptionKeyDerivator(PasswordDerivator())
+crypto = EncryptionOrchestrator(key_derivator, AESCipher())
 record = crypto.encrypt("passphrase", b"small payload")
 plaintext = crypto.decrypt("passphrase", record)
 ```
+
+Keep the configuration of injected derivators unchanged for the lifetime of
+the orchestrator. Its KDF parameters are validated during initialization and
+used for key derivation and recorded metadata.
 
 This representation is not the on-disk stream format: use the streaming APIs
 for large inputs and files.
@@ -25,7 +31,7 @@ New in-memory records normalize passwords to Unicode NFC before UTF-8 encoding.
 The metadata is authenticated as AES-GCM associated data. Decryption accepts
 the versioned mapping format only.
 
-`KeyDerivator()` uses the production security profile by default. If a
+`PasswordDerivator()` uses the production security profile by default. If a
 test needs faster derivation, pass `profile=KDFProfile.TEST` explicitly; do
 not use that profile for production data. Decryption normally enforces the
 production minimums; to decrypt test files made with weaker parameters, use
@@ -57,6 +63,8 @@ plaintext = b"".join(decrypt_stream(io.BytesIO(encrypted), "passphrase"))
 
 For large streams, write each yielded chunk to a destination rather than
 joining all chunks in memory.
+These direct stream functions do not resolve key-file paths or load a
+configured key file; pass an open `KeyFile` explicitly when one is required.
 
 ## Files
 
@@ -73,10 +81,11 @@ joining all chunks in memory.
 - publish with atomic no-replace semantics, so concurrent processes use
   different numbered names rather than overwrite one another.
 
-Publication uses a hard link within the destination filesystem. That
-filesystem must support hard links; if it does not, the operation fails rather
-than falling back to an overwrite-prone rename. Synchronizing the file contents
-does not guarantee that the directory entry survives a sudden power loss.
+On POSIX, publication uses a hard link within the destination filesystem,
+which must support hard links. On Windows, it uses a same-directory rename
+that fails if the destination already exists. Both approaches avoid replacing
+an existing output. Synchronizing the file contents does not guarantee that
+the directory entry survives a sudden power loss.
 
 `AtomicOutput` is a single-use context manager: write to its stream and call
 `commit` at most once while the context is open. Exiting without committing
@@ -95,6 +104,70 @@ destination must identify an existing directory.
 
 If decryption fails, no partially decrypted destination is published. File
 names use `_encrypted` and `_decrypted` suffixes.
+
+## Key files
+
+All three encryption APIs can combine a password with an open
+`KeyFile`:
+
+```python
+import io
+
+from authentification import KeyFile
+from crypto.stream_crypto import decrypt_stream, encrypt_stream
+
+key_file = KeyFile.generate("secret.key")
+encrypted = b"".join(
+    encrypt_stream(
+        io.BytesIO(b"payload"),
+        "passphrase",
+        key_file=key_file,
+    )
+)
+plaintext = b"".join(
+    decrypt_stream(
+        io.BytesIO(encrypted),
+        "passphrase",
+        key_file=key_file,
+    )
+)
+key_file.close()
+```
+
+For file operations, provide a `Crypto` instance with its own enabled
+`KEY_FILE_CONFIG`:
+
+```python
+from config import Crypto, KeyFileConfig
+
+key_config = Crypto(
+    KEY_FILE_CONFIG=KeyFileConfig(enabled=True, path="secret.key")
+)
+encrypted_path = encrypt_file("report.pdf", "passphrase", config=key_config)
+decrypted_path = decrypt_file(
+    encrypted_path, "passphrase", config=key_config
+)
+```
+
+Pass the instance as the `config` constructor argument to
+`EncryptionOrchestrator` to use the same default there. An explicit `KeyFile`
+takes precedence. Passing `key_file=None` explicitly disables the configured
+default for that operation. When a key file is omitted, the orchestrator
+metadata or file header decides whether decryption must load the configured
+key file. Direct `encrypt_stream` and `decrypt_stream` calls do not load
+configured files; they require an explicit open `KeyFile` when needed.
+Key-file objects loaded by the library are closed automatically after the
+operation; explicitly supplied objects remain caller-owned.
+
+`KeyFile.generate()` creates a 32-byte random secret atomically without
+replacement. `KeyFile.load()` accepts only a regular file and rejects symbolic
+links and special files. On Windows, the public key-file API opens the final
+component with reparse-point checks and read-only sharing, and generation
+creates the temporary file with a protected DACL in `SECURITY_ATTRIBUTES`,
+limited to the owner and LocalSystem. On POSIX,
+`O_NOFOLLOW` is used where supported. Neither API guarantees physical memory
+erasure or prevents a process with sufficient privileges from changing the
+file: `close()` only releases the object's Python reference.
 
 ## Data flow
 

@@ -6,15 +6,13 @@ The :mod:`crypto` package exposes its implementation through focused modules:
 """
 
 from .encryption_orchestrator import EncryptionOrchestrator
-
-from .stream_crypto import encrypt_stream, decrypt_stream
-
-from .file_cipher import encrypt_file, decrypt_file
+from .file_cipher import decrypt_file, encrypt_file
+from .stream_crypto import decrypt_stream, encrypt_stream
 
 __all__ = [
     "EncryptionOrchestrator",
-    "encrypt_stream",
+    "decrypt_file",
     "decrypt_stream",
     "encrypt_file",
-    "decrypt_file",
+    "encrypt_stream",
 ]

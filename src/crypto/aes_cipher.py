@@ -1,8 +1,11 @@
 """Low-level AES-GCM authenticated encryption."""
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.exceptions import InvalidTag
-from .exceptions import CryptoError, ValidationError, IntegrityError
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from config import AES_GCM_NONCE_SIZE
+
+from .exceptions import CryptoError, IntegrityError, ValidationError
 
 
 class AESCipher:
@@ -49,8 +52,10 @@ class AESCipher:
 
         # GCM's 96-bit nonce is the standard construction size shared by both
         # framing implementations, allowing callers to pass exactly 12 bytes.
-        if len(nonce) != 12:
-            raise ValidationError("Nonce must be 12 bytes.")
+        if len(nonce) != AES_GCM_NONCE_SIZE:
+            raise ValidationError(
+                f"Nonce must be {AES_GCM_NONCE_SIZE} bytes."
+            )
         if len(key) not in (16, 24, 32):
             raise ValidationError("AES key must be 16, 24, or 32 bytes.")
 
@@ -99,8 +104,10 @@ class AESCipher:
         ):
             raise ValidationError("Associated data must be bytes or None.")
 
-        if len(nonce) != 12:
-            raise ValidationError("Nonce must be 12 bytes.")
+        if len(nonce) != AES_GCM_NONCE_SIZE:
+            raise ValidationError(
+                f"Nonce must be {AES_GCM_NONCE_SIZE} bytes."
+            )
         if len(key) not in (16, 24, 32):
             raise ValidationError("AES key must be 16, 24, or 32 bytes.")
 

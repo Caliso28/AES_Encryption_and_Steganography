@@ -10,3 +10,4 @@ Thumbs.db
 desktop.ini
 *.egg-info/
 .cache/
+.ruff_cache
