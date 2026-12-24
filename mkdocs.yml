@@ -81,20 +81,20 @@ plugins:
   - exporter:
       formats:
         pdf:
-          enabled: !ENV [MKDOCS_EXPORTER_PDF_ENABLED, false]
+          enabled: true
           concurrency: 4
           books:
             - output: documentation.pdf
       buttons:
         - title: View as PDF
           icon: material-file-move-outline
-          enabled: !ENV [MKDOCS_EXPORTER_PDF_ENABLED, false]
+          enabled: true
           attributes:
             target: _blank
             href: index.pdf
         - title: Download as PDF
           icon: material-file-download-outline
-          enabled: !ENV [MKDOCS_EXPORTER_PDF_ENABLED, false]
+          enabled: true
           attributes:
             href: index.pdf
             download: index.pdf
